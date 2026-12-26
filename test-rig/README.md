@@ -4,7 +4,7 @@ Everything here needs Windows and Visual Studio 2022 or its Build Tools with C++
 
 ## Filters on their own
 
-`smoother_test.cmd`, `turn_test.cmd`, `offset_test.cmd`, `nudge_test.cmd`, `reach_test.cmd` and `mask_test.cmd` compile the driver's headers into a small program and check them on made-up movement. SteamVR isn't needed.
+`smoother_test.cmd`, `turn_test.cmd`, `offset_test.cmd`, `nudge_test.cmd`, `reach_test.cmd`, `origin_test.cmd` and `mask_test.cmd` compile the driver's headers into a small program and check them on made-up movement. SteamVR isn't needed.
 
 Some also replay recordings of a real headset and skip that part if the file is missing. The recordings show how a person moves, so they are not in the repository. To make your own, start Pimax's software, put the headset on and run:
 
@@ -13,6 +13,8 @@ record.cmd recording-dream-air-se.txt 60
 ```
 
 `replay.cmd` prints how far off the prediction is on that recording: without prediction, with Pimax's values as in the original driver, and with this driver. The limits in `nudge_test` were set on my recording, so yours may miss one without anything being wrong. `turn_test` uses a recording attached to [issue #150](https://github.com/sboys3/CustomHeadsetOpenVR/issues/150), saved as `recording-crystal-og.txt`.
+
+`origin_test.cmd real` checks with Pimax's service and the real headset whether the playspace would survive a lost connection. Close SteamVR and leave the headset lying still.
 
 ## The whole driver
 
@@ -33,6 +35,7 @@ This starts SteamVR's server with a copy of the driver, in which the name of Pim
 | `MOCK_LOST=1`, `MOCK_RUNAWAY=1` | A controller loses tracking, or flies away. |
 | `MOCK_OFF=1` | A controller is switched off and on. |
 | `MOCK_OUT=12`, `MOCK_DROP=s` | The connection to the runtime drops. |
+| `MOCK_MAP=1`, `2` | Every connection starts in the coordinates of a room map, as on the real headset. With `2` it is another map after the first one. Use with `MOCK_OUT`. |
 | `MOCK_STALL=60` | The runtime answers late by this many ms. |
 | `BADPIPE=1` | Malformed messages to the settings pipe. |
 | `QUIT=1` | Lets the server close by itself and checks how it ends. |

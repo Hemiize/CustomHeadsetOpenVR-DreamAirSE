@@ -4,7 +4,7 @@ This is a modified version of [CustomHeadsetOpenVR](https://github.com/sboys3/Cu
 
 I use it with a Dream Air SE with inside-out (SLAM) tracking and wanted three things fixed: the view drifting when I turn my head, controllers that shake, and controllers that jump or fly away when the cameras lose them. A number of other bugs turned up along the way.
 
-It is based on release **1.3.1**. Anything sboys3 added after that is not in here. Their original README is kept as [README.upstream.md](README.upstream.md).
+It is based on release **1.3.1** and has sboys3's changes up to 21 December 2026 merged in. Their original README is kept as [README.upstream.md](README.upstream.md).
 
 ## Before you use it
 
@@ -16,7 +16,7 @@ It is based on release **1.3.1**. Anything sboys3 added after that is not in her
 
 ## What is different from the original
 
-Compare the code yourself: [`1.3.1...main`](../../compare/1.3.1...main).
+Compare the code yourself: [`34f1fdd...main`](../../compare/34f1fdd...main), where `34f1fdd` is sboys3's last commit in here.
 
 ### Prediction
 
@@ -71,6 +71,7 @@ The bold values are the price of the smoothing: slow hands are about 1 mm furthe
 
 ### Connection, starting and closing
 
+- The playspace stays where it is when the connection to Pimax drops and comes back. Pimax starts every connection in the coordinates of its room map, which on my headset is 5 m away and turned by 83°. The original shows that for 2 seconds and then recenters on wherever your head is, so in a game you end up somewhere else. This version remembers the first recenter and repeats it at once. If Pimax's service itself was restarted and has another map, it continues from the last place of the headset instead. ([`PoseOrigin.h`](CustomHeadsetOpenVR/src/Helpers/PoseOrigin.h))
 - SteamVR could hang when the connection to Pimax was lost at the wrong moment, because two threads waited for each other.
 - SteamVR could crash while closing, because the driver's threads kept using interfaces that were already gone.
 - Two threads could both create a Pimax session at startup.
@@ -108,6 +109,8 @@ These go into the block of your headset, for example `dreamAirSE`, in `%APPDATA%
 
 If the cameras don't see a controller, nobody knows where it is. The driver softens what happens then, but good light and no mirrors help more. I tried guessing the position during such gaps, and nothing was better than waiting.
 
+The floor can be at another height from one day to the next, because Pimax's room map drifts. Mine moved by more than a meter between sessions. The driver can't tell where the floor is, so you have to run SteamVR's Room Setup again when that happens.
+
 ## Building and installing
 
 You need Visual Studio 2022 or its Build Tools with C++.
@@ -135,6 +138,7 @@ As with any build from source, the closed-source part of the original for the Dr
 - `pi-recenter/pi_recenter.py` recenters SteamVR when you press the Pi button, which the driver ignores.
 - `eye-osc/eye_osc_bridge.py` sends the eye tracking to VRChat. Pimax's own option only works with Pimax's compositor. It also restarts the eye tracker when it hangs, the same way as jcooray's PimaxEyeTrackingMonitor.
 - `ovras-bindings` has a binding for OVR Advanced Settings that puts space drag on the left Y button and nothing else.
+- `display-timing/find_timing.py` finds the right value for "Seconds From VSync to Photons" by eye. That is how long after the start of a frame the panel lights up. The Dream Air SE uses the value of another headset, and if it is wrong, the world moves a little whenever you turn your head. You change it with the grip buttons while looking around, without seeing the number, and it only suggests a value if several rounds agree. Not tried with a real person yet.
 
 **[test-rig](test-rig)**, which runs the driver in a real SteamVR server against a simulated Pimax runtime, with dropped connections, tracking glitches and controllers that are switched off. The `*_test.cmd` files check the filters on their own. See its [README](test-rig/README.md).
 

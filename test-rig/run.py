@@ -32,6 +32,8 @@ badpipe = extra.pop("BADPIPE", None)  # BADPIPE=1: send broken messages over the
 quit_ = extra.pop("QUIT", None)  # QUIT=1: let vrserver end by itself and check how
 model = extra.pop("MODEL", None)  # MODEL=1: with Pimax's controller models, so the controller poses get the offset from them
 nullhmd = extra.pop("NULLHMD", None)  # NULLHMD=1: SteamVR's own test headset, to see what SteamVR costs without this driver
+room = extra.pop("ROOM", None)  # ROOM=<chaperone_info.vrchap>: start with a copy of that room, for tests that move the playspace
+if room: shutil.copy(room, os.path.join(box, "config", "chaperone_info.vrchap"))
 settings = extra.pop("SETTINGS", os.path.join(os.environ["APPDATA"], "CustomHeadset", "settings.json"))
 shutil.copy(settings, os.path.join(box, "appdata", "CustomHeadset", "settings.json"))
 paths = os.path.join(box, "openvrpaths.vrpath")

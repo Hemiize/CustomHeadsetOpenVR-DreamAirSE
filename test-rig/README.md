@@ -36,6 +36,8 @@ This starts SteamVR's server with a copy of the driver, in which the name of Pim
 | `MOCK_OFF=1` | A controller is switched off and on. |
 | `MOCK_OUT=12`, `MOCK_DROP=s` | The connection to the runtime drops. |
 | `MOCK_MAP=1`, `2` | Every connection starts in the coordinates of a room map, as on the real headset. With `2` it is another map after the first one. Use with `MOCK_OUT`. |
+| `MOCK_FLOOR=1.5` | Pimax finds a floor that many meters below the headset. |
+| `ROOM=<file>` | Start with a copy of that `chaperone_info.vrchap`, for tests that move the playspace. |
 | `MOCK_STALL=60` | The runtime answers late by this many ms. |
 | `BADPIPE=1` | Malformed messages to the settings pipe. |
 | `QUIT=1` | Lets the server close by itself and checks how it ends. |

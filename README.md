@@ -109,7 +109,7 @@ These go into the block of your headset, for example `dreamAirSE`, in `%APPDATA%
 
 If the cameras don't see a controller, nobody knows where it is. The driver softens what happens then, but good light and no mirrors help more. I tried guessing the position during such gaps, and nothing was better than waiting.
 
-The floor can be at another height from one day to the next, because Pimax's room map drifts. Mine moved by more than a meter between sessions. The driver can't tell where the floor is, so you have to run SteamVR's Room Setup again when that happens.
+The floor can be at another height from one day to the next, because Pimax's room map drifts. Mine moved by more than a meter between sessions. The driver doesn't correct this. Run SteamVR's Room Setup again, or use the Pi button helper below: put a controller on the floor and hold its Pi button until it vibrates. Pimax also looks for the floor itself, but its answer sometimes jumps between two heights a meter apart, so for now the driver only writes it to SteamVR's log (`Pimax sees the floor at`).
 
 ## Building and installing
 
@@ -135,7 +135,7 @@ As with any build from source, the closed-source part of the original for the Dr
 
 **[tools](tools)**, small helpers for using the headset this way. They need Python on Windows and have no other dependencies.
 
-- `pi-recenter/pi_recenter.py` recenters SteamVR when you press the Pi button, which the driver ignores.
+- `pi-recenter/pi_recenter.py` recenters SteamVR when you press the Pi button, which the driver ignores. Holding it for 2 seconds sets the floor to where the controller lies.
 - `eye-osc/eye_osc_bridge.py` sends the eye tracking to VRChat. Pimax's own option only works with Pimax's compositor. It also restarts the eye tracker when it hangs, the same way as jcooray's PimaxEyeTrackingMonitor.
 - `ovras-bindings` has a binding for OVR Advanced Settings that puts space drag on the left Y button and nothing else.
 - `display-timing/find_timing.py` finds the right value for "Seconds From VSync to Photons" by eye. That is how long after the start of a frame the panel lights up. The Dream Air SE uses the value of another headset, and if it is wrong, the world moves a little whenever you turn your head. You change it with the grip buttons while looking around, without seeing the number, and it only suggests a value if several rounds agree. Not tried with a real person yet.

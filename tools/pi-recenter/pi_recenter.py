@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 hemiize
-"""Recenter Pimax SLAM tracking when the controller's Pi button is pressed.
+"""Recenter Pimax SLAM tracking or set the floor with the controller's Pi button.
 
 The sboys3 CustomHeadsetOpenVR driver ignores the Pi (pvrButton_System) button,
 so this helper opens its own PVR session to watch the controller buttons. On a
 Pi press it moves SteamVR's standing playspace origin to the headset's current
 spot and facing (floor height kept). PVR's own recenterTrackingOrigin only
 affects the calling session, so it can't recenter the driver from outside.
+
+Pimax's room map drifts, so the floor can be at the wrong height after a few days. Put a controller on the floor and hold
+its Pi button for 2 seconds until it vibrates: that is the new floor.
 
 Usage:
     pythonw pi_recenter.py            run in the background, log to pi_recenter.log
@@ -16,6 +19,7 @@ Usage:
 import ctypes
 import logging
 import logging.handlers
+import math
 import os
 import sys
 import time
@@ -34,6 +38,7 @@ IDX_GET_INPUT_STATE = 15
 
 POLL_SECONDS = 1 / 60
 DEBOUNCE_SECONDS = 1.0
+HOLD_SECONDS = 2.0  # from here on a press means the floor
 RETRY_SECONDS = 5.0
 STATUS_SECONDS = 1.0
 
@@ -125,10 +130,16 @@ UNIVERSE_RAW = 2
 CHAPERONE_LIVE = 1
 # Indices in VR_IVRSystem_FnTable / VR_IVRChaperoneSetup_FnTable (openvr_capi.h, IVRSystem_026 / IVRChaperoneSetup_007).
 SYS_GET_DEVICE_POSE = 12
+SYS_INDEX_FOR_ROLE = 18
+SYS_HAPTIC = 39
 CS_COMMIT = 0
 CS_REVERT = 1
 CS_GET_STANDING = 7
 CS_SET_STANDING = 12
+
+CONTROLLER_RADIUS = 0.03  # meters, about how far a controller's origin is above the floor it lies on
+STILL_SECONDS, STILL_METERS = 0.5, 0.005
+MIN_HEAD_HEIGHT = 0.4  # meters above the controller, otherwise it is hardly on the floor
 
 
 class Matrix34(ctypes.Structure):
@@ -146,44 +157,78 @@ class TrackedDevicePose(ctypes.Structure):
     ]
 
 
-def steamvr_recenter():
-    """Move SteamVR's standing origin to the headset's spot and facing, keeping floor height.
+class SteamVR:
+    """A connection for one moment, so that nothing stays attached to SteamVR."""
 
-    Connects to SteamVR only for the moment of the recenter, so nothing stays attached to it.
-    """
-    import math
-    vr = ctypes.WinDLL(OPENVR_DLL)
-    vr.VR_InitInternal2.restype = ctypes.c_uint32
-    vr.VR_InitInternal2.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_char_p]
-    vr.VR_GetGenericInterface.restype = ctypes.c_void_p
-    vr.VR_GetGenericInterface.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
-    err = ctypes.c_int(0)
-    vr.VR_InitInternal2(ctypes.byref(err), APP_BACKGROUND, None)
-    if err.value != 0:
-        raise RuntimeError(f"SteamVR not reachable (VRInitError {err.value})")
-    try:
-        def table(name):
-            e = ctypes.c_int(0)
-            p = vr.VR_GetGenericInterface(("FnTable:" + name).encode(), ctypes.byref(e))
-            if not p or e.value != 0:
-                raise RuntimeError(f"{name} unavailable (error {e.value})")
-            return ctypes.cast(p, ctypes.POINTER(ctypes.c_void_p))
+    def __enter__(self):
+        self.vr = ctypes.WinDLL(OPENVR_DLL)
+        self.vr.VR_InitInternal2.restype = ctypes.c_uint32
+        self.vr.VR_InitInternal2.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_char_p]
+        self.vr.VR_GetGenericInterface.restype = ctypes.c_void_p
+        self.vr.VR_GetGenericInterface.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+        err = ctypes.c_int(0)
+        self.vr.VR_InitInternal2(ctypes.byref(err), APP_BACKGROUND, None)
+        if err.value != 0:
+            raise RuntimeError(f"SteamVR not reachable (VRInitError {err.value})")
+        try:
+            self.system = self.table("IVRSystem_026")
+            self.setup = self.table("IVRChaperoneSetup_007")
+        except Exception:
+            self.vr.VR_ShutdownInternal()
+            raise
+        return self
 
-        sys_t = table("IVRSystem_026")
-        cs_t = table("IVRChaperoneSetup_007")
+    def __exit__(self, *_):
+        self.vr.VR_ShutdownInternal()
 
-        poses = (TrackedDevicePose * 1)()
+    def table(self, name):
+        e = ctypes.c_int(0)
+        p = self.vr.VR_GetGenericInterface(("FnTable:" + name).encode(), ctypes.byref(e))
+        if not p or e.value != 0:
+            raise RuntimeError(f"{name} unavailable (error {e.value})")
+        return ctypes.cast(p, ctypes.POINTER(ctypes.c_void_p))
+
+    def device(self, hand):
+        """Index of the left (0) or right (1) controller."""
+        index = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_int)(self.system[SYS_INDEX_FOR_ROLE])(hand + 1)
+        if index >= 64:
+            raise RuntimeError("SteamVR doesn't know the controller")
+        return index
+
+    def pose(self, index=0):
+        """Where a device is, in raw coordinates. 0 is the headset."""
+        poses = (TrackedDevicePose * 64)()
         ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_float, ctypes.POINTER(TrackedDevicePose), ctypes.c_uint32)(
-            sys_t[SYS_GET_DEVICE_POSE])(UNIVERSE_RAW, 0.0, poses, 1)
-        if not poses[0].bPoseIsValid:
-            raise RuntimeError("headset pose not valid")
-        hmd = poses[0].mDeviceToAbsoluteTracking.m
+            self.system[SYS_GET_DEVICE_POSE])(UNIVERSE_RAW, 0.0, poses, 64)
+        if not poses[index].bPoseIsValid:
+            raise RuntimeError("headset pose not valid" if index == 0 else "controller pose not valid")
+        return poses[index].mDeviceToAbsoluteTracking.m
 
-        ctypes.CFUNCTYPE(None)(cs_t[CS_REVERT])()  # working copy = live config
+    def standing(self):
+        ctypes.CFUNCTYPE(None)(self.setup[CS_REVERT])()  # working copy = live config
         zero = Matrix34()
-        ok = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.POINTER(Matrix34))(cs_t[CS_GET_STANDING])(ctypes.byref(zero))
-        if not ok:
+        if not ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.POINTER(Matrix34))(self.setup[CS_GET_STANDING])(ctypes.byref(zero)):
             raise RuntimeError("could not read the standing zero pose")
+        return zero
+
+    def set_standing(self, zero):
+        ctypes.CFUNCTYPE(None, ctypes.POINTER(Matrix34))(self.setup[CS_SET_STANDING])(ctypes.byref(zero))
+        if not ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_bool)(self.setup[CS_COMMIT])(CHAPERONE_LIVE, False):
+            raise RuntimeError("CommitWorkingCopy failed")
+
+    def buzz(self, index, seconds):
+        pulse = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_ushort)(self.system[SYS_HAPTIC])
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            pulse(index, 0, 3000)
+            time.sleep(0.01)
+
+
+def steamvr_recenter():
+    """Move SteamVR's standing origin to the headset's spot and facing, keeping floor height."""
+    with SteamVR() as vr:
+        hmd = vr.pose()
+        zero = vr.standing()
 
         # Headset forward (-Z) flattened onto the floor gives the new yaw.
         fx, fz = -hmd[0][2], -hmd[2][2]
@@ -200,14 +245,56 @@ def steamvr_recenter():
         for r in range(3):
             for c in range(4):
                 new.m[r][c] = rows[r][c]
-
-        ctypes.CFUNCTYPE(None, ctypes.POINTER(Matrix34))(cs_t[CS_SET_STANDING])(ctypes.byref(new))
-        ok = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_bool)(cs_t[CS_COMMIT])(CHAPERONE_LIVE, False)
-        if not ok:
-            raise RuntimeError("CommitWorkingCopy failed")
+        vr.set_standing(new)
         return math.degrees(math.atan2(sin_t, cos_t))
-    finally:
-        vr.VR_ShutdownInternal()
+
+
+def steamvr_set_floor(hand):
+    """Put SteamVR's floor under a controller that lies still. Returns by how much it moved, in meters."""
+    with SteamVR() as vr:
+        index = vr.device(hand)
+        heights = []
+        end = time.monotonic() + STILL_SECONDS
+        while time.monotonic() < end:
+            heights.append(vr.pose(index)[1][3])
+            time.sleep(0.02)
+        if max(heights) - min(heights) > STILL_METERS:
+            raise RuntimeError("the controller doesn't lie still")
+        floor = sum(heights) / len(heights) - CONTROLLER_RADIUS
+        if vr.pose()[1][3] - floor < MIN_HEAD_HEIGHT:
+            raise RuntimeError("the controller is not far enough below the headset to be on the floor")
+        zero = vr.standing()
+        moved = floor - zero.m[1][3]
+        zero.m[1][3] = floor
+        vr.set_standing(zero)
+        vr.buzz(index, 0.5)
+        return moved
+
+
+class PiButton:
+    """A short press counts when it is let go, a long one as soon as it has been held long enough."""
+
+    def __init__(self):
+        self.since = [None, None]
+        self.last_press = -DEBOUNCE_SECONDS
+
+    def update(self, down, now):
+        """Returns "recenter" or "floor" and the hand, or None."""
+        result = None
+        for hand in range(2):
+            since = self.since[hand]
+            if down[hand]:
+                if since is None:
+                    self.since[hand] = now
+                elif since >= 0 and now - since >= HOLD_SECONDS:
+                    self.since[hand] = -1.0  # done, until it is let go
+                    result = "floor", hand
+            else:
+                if since is not None and since >= 0 and now - self.last_press > DEBOUNCE_SECONDS:
+                    self.last_press = now
+                    result = "recenter", hand
+                self.since[hand] = None
+        return result
 
 
 def run(probe):
@@ -224,7 +311,7 @@ def run(probe):
             next_check = time.monotonic() + STATUS_SECONDS
             state = InputState()
             last = (0, 0)
-            last_recenter = 0.0
+            pi_button = PiButton()
             failures = 0
             while True:
                 if time.monotonic() >= next_check:
@@ -242,16 +329,16 @@ def run(probe):
                 if buttons != last:
                     if probe:
                         print(f"left=0x{buttons[0]:04x} right=0x{buttons[1]:04x}", flush=True)
-                    pressed = any((b & BUTTON_SYSTEM) and not (l & BUTTON_SYSTEM) for b, l in zip(buttons, last))
-                    now = time.monotonic()
-                    if pressed and now - last_recenter > DEBOUNCE_SECONDS:
-                        last_recenter = now
-                        try:
-                            yaw = steamvr_recenter()
-                            log.info("Pi pressed -> SteamVR playspace recentered (yaw %.0f deg)", yaw)
-                        except Exception as e:
-                            log.warning("Pi pressed, recenter failed: %s", e)
                     last = buttons
+                action = pi_button.update([b & BUTTON_SYSTEM for b in buttons], time.monotonic())
+                if action:
+                    try:
+                        if action[0] == "recenter":
+                            log.info("Pi pressed -> SteamVR playspace recentered (yaw %.0f deg)", steamvr_recenter())
+                        else:
+                            log.info("Pi held -> floor moved by %.0f mm", steamvr_set_floor(action[1]) * 1000)
+                    except Exception as e:
+                        log.warning("Pi %s, that failed: %s", "pressed" if action[0] == "recenter" else "held", e)
                 time.sleep(POLL_SECONDS)
         except Exception as e:  # PVR not running yet, headset off, etc.
             if str(e) != last_error:  # log each reason once, not every retry

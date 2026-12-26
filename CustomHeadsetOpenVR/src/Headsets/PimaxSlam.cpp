@@ -799,6 +799,39 @@ void PimaxSlamDriver::StopPvrTracking() {
 	}
 }
 
+// Pimax looks for the floor itself. Its room map drifts while SteamVR's floor stays at the height it was once set to. This only
+// writes down where Pimax sees the floor, in the coordinates that SteamVR gets, to find out how far it can be trusted.
+static std::atomic<float> s_headAboveFloor = NAN; // meters, until the tracking thread has used it
+static std::atomic<bool> s_isTrackingSettled = false; // tracked for a while and recentered, before that heights are in other coordinates
+
+// Asking Pimax can take most of a millisecond, so this is for a thread that can wait.
+static void ReadPimaxFloor(pvrSessionHandle session, double pvrNow) {
+	const double interval = 30; // seconds
+	static double next = 0;
+	if (!s_isTrackingSettled || (pvrNow < next && next - pvrNow <= interval)) {
+		return;
+	}
+	next = pvrNow + interval;
+	const float height = pvr_getFloatConfig(session, "suggest_floor_level_height", NAN);
+	if (height != 0) {
+		s_headAboveFloor = height;
+	}
+}
+
+static void LogPimaxFloor(const vr::DriverPose_t& head) {
+	const double worthLogging = 0.05; // meters
+	static double logged = NAN;
+	const float height = s_headAboveFloor.exchange(NAN); // never kept for later, it only fits the head of this moment
+	if (!std::isfinite(height) || !s_isTrackingSettled) {
+		return;
+	}
+	const double floor = head.vecPosition[1] + head.vecWorldFromDriverTranslation[1] - height;
+	if (!(std::fabs(floor - logged) < worthLogging)) {
+		logged = floor;
+		DriverLog("Pimax sees the floor at %.2f m, %.2f m below the headset", floor, height);
+	}
+}
+
 // Reads the controller buttons. This has its own thread so it neither waits for the slow PVR thread nor delays tracking.
 void PimaxSlamDriver::PvrInputThread() {
 	const HANDLE timer = CreateWaitableTimer(nullptr, false, nullptr);
@@ -822,6 +855,9 @@ void PimaxSlamDriver::PvrInputThread() {
 				inputState.TimeInSeconds = GetPvrTime();
 			}
 			pvrNow = GetPvrTime();
+			if (GetPvrSession()) {
+				ReadPimaxFloor(GetPvrSession(), pvrNow);
+			}
 		}
 
 		std::shared_lock lock(s_controllerDriverMutex);
@@ -923,6 +959,8 @@ void PimaxSlamDriver::PvrTrackingThread() {
 			hasRecentered = true;
 		}
 
+		s_isTrackingSettled = (hasRecentered || !s_recenterPlayspace) && pvrNow - trackingSinceTime > 2;
+
 		if (trackingState.HeadPose.StatusFlags & pvrStatus_PositionTracked) {
 			const HeadPlace head(trackingState.HeadPose);
 			s_origin.Follow(head.position, head.orientation, pvrNow - trackingSinceTime > 2);
@@ -947,6 +985,7 @@ void PimaxSlamDriver::PvrTrackingThread() {
 
 				pose.poseTimeOffset = trackingState.HeadPose.TimeInSeconds - pvrNow;
 				s_origin.Apply(pose);
+				LogPimaxFloor(pose);
 
 				pose.poseIsValid = true;
 				pose.result = vr::TrackingResult_Running_OK;
@@ -967,6 +1006,8 @@ void PimaxSlamDriver::PvrTrackingThread() {
 		// Update the hand tracking state.
 		pimaxHandTracking.RunFrame(s_origin);
 	}
+
+	s_isTrackingSettled = false;
 
 	// Report that tracking is lost. If the last pose was a valid one, SteamVR keeps showing it until the connection is back.
 	{

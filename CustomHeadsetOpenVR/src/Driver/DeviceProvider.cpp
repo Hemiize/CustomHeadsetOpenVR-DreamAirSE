@@ -23,6 +23,7 @@
 #include "../Helpers/EyeTrackingOutput.h"
 #include "../Helpers/AAPVRBlocker.h"
 #include "../Helpers/MiscHelper.h"
+#include "../Helpers/RenderDocHelper.h"
 
 #include "../Config/ConfigLoader.h"
 
@@ -190,6 +191,9 @@ void CustomHeadsetDeviceProvider::RunFrame(){
 	}
 	#endif
 		
+	// capture a frame with RenderDoc if the config was just flipped to true
+	RenderDocHelperRunFrame();
+
 	// process events that were submitted for this frame.
 	vr::VREvent_t vrevent{};
 	while(vr::VRServerDriverHost()->PollNextEvent(&vrevent, sizeof(vr::VREvent_t))){

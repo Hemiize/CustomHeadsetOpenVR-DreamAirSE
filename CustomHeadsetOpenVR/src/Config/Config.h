@@ -142,6 +142,14 @@ struct CustomShaderConfig{
 	double packedFoveationFoveaPadding = 1.01;
 	// width of the blend between the foveated region and the background in percentage
 	double packedFoveationFoveaTransition = 20;
+	// pixel size of the packed foveation data
+	int packedFoveationDataPixelSize = 5;
+	// soft clipping for highlights
+	bool softClipEnabled = false;
+	// at what point the brightness starts to get compressed to preserve highlights (0-100)
+	double softClipPoint = 80;
+	// how heavily the range is compressed (0-100)
+	double softClipStrength = 50;
 };
 
 
@@ -166,6 +174,7 @@ public:
 		Pimax8KX = 19,
 		Pimax8KPlus = 20,
 		PimaxArtisan = 21,
+		PimaxGeneric = 22,
 	};
 	static inline bool IsPimaxHeadset(HeadsetType type){
 		return type == HeadsetType::DreamAir ||
@@ -180,8 +189,9 @@ public:
 		       type == HeadsetType::Pimax5KPlus ||
 		       type == HeadsetType::Pimax8KX ||
 		       type == HeadsetType::Pimax8KPlus ||
-		       type == HeadsetType::PimaxArtisan;
-	}
+		       type == HeadsetType::PimaxArtisan ||
+		       type == HeadsetType::PimaxGeneric;
+		}
 	static inline bool IsShiftallHeadset(HeadsetType type){
 		return type == HeadsetType::MeganeX8K;
 	}
@@ -653,6 +663,32 @@ public:
 	};
 	PimaxArtisanConfig pimaxArtisan = {};
 
+	// config for Pimax headsets that don't match any known model
+	class PimaxGenericConfig : public PimaxHeadsetConfig{
+		public:
+		PimaxGenericConfig(){
+			#if !defined(VENDOR_NEUTRAL) && !defined(VENDOR_PIMAX)
+			enable = false;
+			#endif
+			headsetType = HeadsetType::PimaxGeneric;
+			// blank so the actual headset name from the platform passes through
+			displayName = "";
+			distortionProfile = "Pimax Builtin";
+			distortionProfileDeviceType = "PimaxGeneric";
+			fovBurnInPrevention = true;
+			secondsFromVsyncToPhotons = 0.011;
+			distortionMeshResolution = 64;
+			maxFovX = 100;
+			maxFovY = 90;
+			edidVendorId = 53826; // PVR
+			displayRotation = 0;
+			resolutionX = 0;
+			resolutionY = 0;
+			autoEyeRotation = true;
+		}
+	};
+	PimaxGenericConfig pimaxGeneric = {};
+
 	class FakeHeadsetConfig : public BaseHeadsetConfig{
 		public:
 		FakeHeadsetConfig(){
@@ -700,6 +736,8 @@ public:
 				return &pimax8KPlus;
 			case HeadsetType::PimaxArtisan:
 				return &pimaxArtisan;
+			case HeadsetType::PimaxGeneric:
+				return &pimaxGeneric;
 			default:
 				return nullptr;
 		}
@@ -745,6 +783,9 @@ public:
 	
 	// if the screenshot requests should cause full compositor debug screenshots to be taken
 	bool takeCompositorScreenshots = false;
+
+	// triggers a render doc capture in VR server when flipped to true
+	bool enableRenderDocServerFrameCapture = false;
 	
 	// makes the diver only do things related to closed source functionality if it exits
 	// this allows for a driver built from source to run along side the driver with proprietary code

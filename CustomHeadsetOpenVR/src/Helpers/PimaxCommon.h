@@ -78,6 +78,7 @@ protected:
 #endif
 
 private:
+	// function for children to override to use the pvr thread
 	virtual void RunPvrBackground() {}
 #ifdef PVR_EXISTS
 	void EyeTrackingThread();

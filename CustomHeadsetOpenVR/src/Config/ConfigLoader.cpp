@@ -331,6 +331,10 @@ void ConfigLoader::ParseConfig(){
 			json headsetData = data["pimaxArtisan"];
 			parseBaseHeadsetConfig(headsetData, newConfig.pimaxArtisan);
 		}
+		if(data["pimaxGeneric"].is_object()){
+			json headsetData = data["pimaxGeneric"];
+			parseBaseHeadsetConfig(headsetData, newConfig.pimaxGeneric);
+		}
 		if(data["generalHeadset"].is_object()){
 			json generalHeadsetData = data["generalHeadset"];
 			if(generalHeadsetData["useViveBluetooth"].is_boolean()){
@@ -504,6 +508,18 @@ void ConfigLoader::ParseConfig(){
 			if(customShaderData["packedFoveationFoveaTransition"].is_number()){
 				newConfig.customShader.packedFoveationFoveaTransition = customShaderData["packedFoveationFoveaTransition"].get<double>();
 			}
+			if(customShaderData["packedFoveationDataPixelSize"].is_number()){
+				newConfig.customShader.packedFoveationDataPixelSize = customShaderData["packedFoveationDataPixelSize"].get<int>();
+			}
+			if (customShaderData["softClipEnabled"].is_boolean()) {
+				newConfig.customShader.softClipEnabled = customShaderData["softClipEnabled"].get<bool>();
+			}
+			if (customShaderData["softClipPoint"].is_number()) {
+				newConfig.customShader.softClipPoint = customShaderData["softClipPoint"].get<double>();
+			}
+			if (customShaderData["softClipStrength"].is_number()) {
+				newConfig.customShader.softClipStrength = customShaderData["softClipStrength"].get<double>();
+			}
 		}
 		if(data["forceTracking"].is_boolean()){
 			newConfig.forceTracking = data["forceTracking"].get<bool>();
@@ -513,6 +529,9 @@ void ConfigLoader::ParseConfig(){
 		}
 		if(data["takeCompositorScreenshots"].is_boolean()){
 			newConfig.takeCompositorScreenshots = data["takeCompositorScreenshots"].get<bool>();
+		}
+		if(data["enableRenderDocServerFrameCapture"].is_boolean()){
+			newConfig.enableRenderDocServerFrameCapture = data["enableRenderDocServerFrameCapture"].get<bool>();
 		}
 		if(data["onlyHandlePrivateFunctionality"].is_boolean()){
 			newConfig.onlyHandlePrivateFunctionality = data["onlyHandlePrivateFunctionality"].get<bool>();
@@ -725,6 +744,7 @@ void ConfigLoader::WriteInfo(){
 				{"pimax8KX", baseHeadsetInfo(defaultSettings.pimax8KX)},
 				{"pimax8KPlus", baseHeadsetInfo(defaultSettings.pimax8KPlus)},
 				{"pimaxArtisan", baseHeadsetInfo(defaultSettings.pimaxArtisan)},
+				{"pimaxGeneric", baseHeadsetInfo(defaultSettings.pimaxGeneric)},
 				{"generalHeadset", {
 					{"useViveBluetooth", defaultSettings.generalHeadset.useViveBluetooth},
 					{"lighthouseCalibrationDeviceOverride", defaultSettings.generalHeadset.lighthouseCalibrationDeviceOverride},
@@ -787,10 +807,15 @@ void ConfigLoader::WriteInfo(){
 					{"packedFoveationCellPadding", defaultSettings.customShader.packedFoveationCellPadding},
 					{"packedFoveationFoveaPadding", defaultSettings.customShader.packedFoveationFoveaPadding},
 					{"packedFoveationFoveaTransition", defaultSettings.customShader.packedFoveationFoveaTransition},
+					{"packedFoveationDataPixelSize", defaultSettings.customShader.packedFoveationDataPixelSize},
+					{"softClipEnabled", defaultSettings.customShader.softClipEnabled},
+					{"softClipPoint", defaultSettings.customShader.softClipPoint},
+					{"softClipStrength", defaultSettings.customShader.softClipStrength},
 				}},
 				{"forceTracking", defaultSettings.forceTracking},
 				{"forceTrackingHeadsetOnly", defaultSettings.forceTrackingHeadsetOnly},
 				{"takeCompositorScreenshots", defaultSettings.takeCompositorScreenshots},
+				{"enableRenderDocServerFrameCapture", defaultSettings.enableRenderDocServerFrameCapture},
 				{"onlyHandlePrivateFunctionality", defaultSettings.onlyHandlePrivateFunctionality},
 				// {"watchDistortionProfiles", defaultSettings.watchDistortionProfiles}
 			}},

@@ -71,6 +71,11 @@ Config::HeadsetType TypeFromProduct(int productId, std::string_view productName,
 			return Config::HeadsetType::Pimax8KX;
 		}
 	}
+	// a Pimax device was detected but it doesn't match any known model, use the generic config
+	if (productId != 0 || !productName.empty() || !serialNumber.empty()) {
+		return Config::HeadsetType::PimaxGeneric;
+	}
+	// no device was actually found
 	return Config::HeadsetType::None;
 }
 
@@ -512,7 +517,8 @@ static bool EnsurePvrSession(bool forceTryConnect = false) {
 			}else if(moduleName == "Micro-OLED"){
 				s_info.headsetType = Config::HeadsetType::CrystalSuperMicroOLED;
 			}else{
-				s_info.headsetType = Config::HeadsetType::None;
+				// unknown Crystal Super module, fall back to the generic Pimax config
+				s_info.headsetType = Config::HeadsetType::PimaxGeneric;
 			}
 			// I've seen some evidence that the EDIDs might have been changed at some point.
 			if(s_info.headsetType){
@@ -529,7 +535,7 @@ static bool EnsurePvrSession(bool forceTryConnect = false) {
 			}
 		}
 		if (info.ProductId) {
-			DriverLog("Detected PVR headset '%s' (%04x)%s", info.ProductName, info.ProductId, s_info.headsetType == Config::HeadsetType::None ? " - not supported" : "");
+			DriverLog("Detected PVR headset '%s' (%04x)%s", info.ProductName, info.ProductId, s_info.headsetType == Config::HeadsetType::None ? " - not supported" : (s_info.headsetType == Config::HeadsetType::PimaxGeneric ? " - unknown model, using generic config" : ""));
 		}
 
 
@@ -748,8 +754,8 @@ Config::BaseHeadsetConfig& PimaxCommon::PatchConfig(Config::BaseHeadsetConfig& c
 Config::PimaxHeadsetConfig& PimaxCommon::GetHeadsetConfig(){
 	Config::PimaxHeadsetConfig* config = dynamic_cast<Config::PimaxHeadsetConfig*>(driverConfig.ConfigFromHeadsetType(CurrentInfo().headsetType));
 	if(!config){
-		// fallback to the Dream Air to avoid null pointer
-		config = &driverConfig.dreamAir;
+		// fallback to the generic Pimax config to avoid null pointer
+		config = &driverConfig.pimaxGeneric;
 	}
 	PatchConfig(*config);
 	return *config;
@@ -758,8 +764,8 @@ Config::PimaxHeadsetConfig& PimaxCommon::GetHeadsetConfig(){
 Config::PimaxHeadsetConfig& PimaxCommon::GetHeadsetConfigOld(){
 	Config::PimaxHeadsetConfig* config = dynamic_cast<Config::PimaxHeadsetConfig*>(driverConfigOld.ConfigFromHeadsetType(CurrentInfo().headsetType));
 	if(!config){
-		// fallback to the Dream Air to avoid null pointer
-		config = &driverConfigOld.dreamAir;
+		// fallback to the generic Pimax config to avoid null pointer
+		config = &driverConfigOld.pimaxGeneric;
 	}
 	PatchConfig(*config);
 	return *config;
@@ -768,8 +774,8 @@ Config::PimaxHeadsetConfig& PimaxCommon::GetHeadsetConfigOld(){
 Config::PimaxHeadsetConfig& PimaxCommon::GetHeadsetConfigDefault(){
 	Config::PimaxHeadsetConfig* config = dynamic_cast<Config::PimaxHeadsetConfig*>(defaultDriverConfig.ConfigFromHeadsetType(CurrentInfo().headsetType));
 	if(!config){
-		// fallback to the Dream Air to avoid null pointer
-		config = &defaultDriverConfig.dreamAir;
+		// fallback to the generic Pimax config to avoid null pointer
+		config = &defaultDriverConfig.pimaxGeneric;
 	}
 	return *config;
 }

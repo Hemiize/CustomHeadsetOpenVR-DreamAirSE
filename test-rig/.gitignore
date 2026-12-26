@@ -1,0 +1,5 @@
+# own movement recordings are personal, make some with record.exe
+recording-*.txt
+bin
+box
+before.md5

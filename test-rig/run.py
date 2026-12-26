@@ -14,7 +14,10 @@ extra = dict(a.split("=", 1) for a in sys.argv[3:])
 if "vrserver.exe" in subprocess.run(["tasklist"], capture_output=True, text=True, errors="ignore").stdout:
     sys.exit("SteamVR is running, not touching it")
 box = os.path.join(HERE, "box")
-shutil.rmtree(box, ignore_errors=True)
+for _ in range(40):  # the server of the last run may still have its log open
+    shutil.rmtree(box, ignore_errors=True)
+    if not os.path.exists(box): break
+    time.sleep(0.25)
 for d in ("config", "logs", "appdata/CustomHeadset", "localappdata/openvr"):
     os.makedirs(os.path.join(box, d))
 drv = os.path.join(box, "CustomHeadsetOpenVR")

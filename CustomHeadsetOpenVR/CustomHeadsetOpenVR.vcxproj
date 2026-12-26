@@ -42,6 +42,7 @@
     <ClInclude Include="src\Helpers\PoseAcceleration.h" />
     <ClInclude Include="src\Helpers\PoseNudgeSmoother.h" />
     <ClInclude Include="src\Helpers\PoseOrigin.h" />
+    <ClInclude Include="src\Helpers\PoseBlindReturn.h" />
     <ClInclude Include="src\Helpers\PoseReachLimit.h" />
     <ClInclude Include="src\Helpers\PoseTurnRate.h" />
     <ClInclude Include="src\Helpers\PoseVelocity.h" />

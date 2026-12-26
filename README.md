@@ -44,6 +44,7 @@ How far off the original is when turning depends on the angle of the last recent
 
 - **Jitter.** Pimax tracks a controller with its motion sensors and corrects it by camera about twenty times a second. Those corrections are the shaking. They are now spread over a short moment, while movement felt by the sensors goes through without delay. ([`PoseNudgeSmoother.h`](CustomHeadsetOpenVR/src/Helpers/PoseNudgeSmoother.h))
 - **Jumps.** When a lost controller is found again it glides to the right place instead of snapping there. ([`PoseJumpSmoother.h`](CustomHeadsetOpenVR/src/Helpers/PoseJumpSmoother.h))
+- **Drifting off unseen.** When the cameras lose a controller, Pimax moves it on by its motion sensors for about half a second, leaves it wherever that led, and calls it tracked all the while. The driver notices that the camera corrections are missing and brings the controller back to where they last saw it. In my recordings 14 such losses ended more than 5 cm off. When the controller was found again, the shown place was 13 instead of 30 cm away (median, mean 24 instead of 32), and never more than 12 mm worse than before. I chose the limits on the same recordings. ([`PoseBlindReturn.h`](CustomHeadsetOpenVR/src/Helpers/PoseBlindReturn.h))
 - **Flying away.** Now and then Pimax lets a lost controller drift off by meters. One that leaves arm's reach faster than 1 m/s is held for up to 2 seconds until the cameras find it. ([`PoseReachLimit.h`](CustomHeadsetOpenVR/src/Helpers/PoseReachLimit.h))
 - Buttons and sticks are read 200 instead of about 48 times a second, on a thread of their own.
 - Buttons are released when the connection to Pimax drops. Before, whatever was pressed stayed pressed.
@@ -100,14 +101,14 @@ These go into the block of your headset, for example `dreamAirSE`, in `%APPDATA%
 
 | Setting | Default | |
 |---|---|---|
-| `smoothControllerJumps` | `true` | Everything under "Jitter", "Jumps" and "Flying away" above. |
+| `smoothControllerJumps` | `true` | Everything under "Jitter", "Jumps", "Drifting off unseen" and "Flying away" above. |
 | `controllerSmoothing` | `1` | How much of the jitter is taken out, from 0 to 1. At 0.8 about a quarter of the lost accuracy is back, for roughly two to three times the jitter in slow hands. At 0.5 it is about two thirds, for three to seven times. |
 | `usePimaxVelocity` | `false` | Uses Pimax's velocities and turn rates unchanged, like the original. For comparing. |
 | `hiddenArea.lensAngle` | `0` (off) | Games skip everything further than this many degrees from the lens center. Hides 9 % of the image at 48 and 15 % at 46 with my field of view. With `hiddenArea.testMode` you see only the part that would be hidden. |
 
 ## What it can't fix
 
-If the cameras don't see a controller, nobody knows where it is. The driver softens what happens then, but good light and no mirrors help more. I tried guessing the position during such gaps, and nothing was better than waiting.
+If the cameras don't see a controller, nobody knows where it is. The driver softens what happens then, but good light and no mirrors help more. I tried guessing where the hand has gone during such gaps, and nothing was better than waiting at the last place the cameras saw.
 
 The floor can be at another height from one day to the next, because Pimax's room map drifts. Mine moved by more than a meter between sessions. The driver doesn't correct this. Run SteamVR's Room Setup again, or use the Pi button helper below: put a controller on the floor and hold its Pi button until it vibrates. Pimax also looks for the floor itself, but its answer sometimes jumps between two heights a meter apart, so for now the driver only writes it to SteamVR's log (`Pimax sees the floor at`).
 

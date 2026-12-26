@@ -1,158 +1,144 @@
-# CustomHeadsetOpenVR
-This is a custom headset driver for SteamVR that allows several to operate as native SteamVR headsets. It provides significant image customization to all native SteamVR headsets through the custom shader.  
+# CustomHeadsetOpenVR for the Pimax Dream Air SE
 
-<picture><img src="./CustomHeadsetGUI/public/CustomHeadsetCropped.png" height="96"><img/></picture>
+This is a modified version of [CustomHeadsetOpenVR](https://github.com/sboys3/CustomHeadsetOpenVR) by **sboys3**, the SteamVR driver that runs Pimax and other headsets natively in SteamVR, without Pimax's own compositor. The driver, the GUI, the lens profiles and nearly everything else in here is their work. If it is useful to you, [support them](https://github.com/sboys3/CustomHeadsetOpenVR#donations-and-affiliates), not me.
 
-## Installing
-1. Download the latest release from the [releases page](https://github.com/sboys3/CustomHeadsetOpenVR/releases/latest)
-2. Extract the whole folder within the zip to a place you want it.
-3. Run `custom-headset-gui.exe` in `CustomHeadsetGUI` to finish the installation and configure settings.
-![Installation Tutorial](Docs/Media/CustomHeadsetInstall.webp)
+I use it with a Dream Air SE with inside-out (SLAM) tracking and wanted three things fixed: the view drifting when I turn my head, controllers that shake, and controllers that jump or fly away when the cameras lose them. A number of other bugs turned up along the way.
 
-**Note:** If the GUI fails to launch or displays incorrectly, you may need to install the WebView2 Evergreen Bootstrapper as administrator. The GUI is built with Tauri, which relies on the Microsoft Edge WebView2 runtime. [WebView2 Evergreen Bootstrapper](https://developer.microsoft.com/en-us/microsoft-edge/webview2/?form=MA13LH#download)
-<details>
-<summary>Manual Driver Installation</summary>
-You do not need to do this if you installed the driver with the GUI.
+It is based on release **1.3.1**. Anything sboys3 added after that is not in here. Their original README is kept as [README.upstream.md](README.upstream.md).
 
-1. Copy the `CustomHeadsetOpenVR` folder from inside the zip into `C:\Program Files (x86)\Steam\steamapps\common\SteamVR\drivers` 
-2. Disable the MeganeXSuperlight driver in SteamVR
-3. Restart SteamVR
-</details>
+## Before you use it
 
-## Updating
-1. Download the latest release from the [releases page](https://github.com/sboys3/CustomHeadsetOpenVR/releases/latest)
-2. Extract the whole folder within the zip to a place you want it.
-3. Run `custom-headset-gui.exe` in `CustomHeadsetGUI`
-4. Go to the about page and install the new driver.
+- Only tested on one headset, a Dream Air SE with SLAM tracking through Pimax EVO's Open Port. Other Pimax headsets with SLAM tracking go through the same code, but I can't test them. Lighthouse versions and other brands only get the fixes that have nothing to do with tracking.
+- The filters are tuned on two recordings of one person.
+- Most of the numbers below come from replaying recordings, the rest from a simulated headset. The current version has been run in SteamVR with the simulated headset, but not judged yet by someone wearing the real one.
+- The compiled driver is not included, you have to build it.
+- This is not an official version. Please don't report problems with it to sboys3.
 
+## What is different from the original
 
-## Supported Headsets
-* MeganeX 8K
-* Dream Air
-* Dream Air SE
-* Pimax 8K/5K
-* Crystal Super Micro-OLED
-* Crystal Super 50PPD
-* Crystal Super 57PPD
-* Crystal Super Ultrawide
-* Crystal Light
-* Crystal OG
-* The Custom Shader works with all SteamVR native headsets
-	* Vive
-	* Index
-	* Bigscreen Beyond
-	* PSVR 2
-	* Any other wired headsets that use the SteamVR Compositor directly
+Compare the code yourself: [`1.3.1...main`](../../compare/1.3.1...main).
 
-## Configuring
-Run `custom-headset-gui.exe` to configure settings.
-Almost all settings will be immediately applied without restarting SteamVR.  
+### Prediction
 
+SteamVR draws every device where it will be a few hundredths of a second later, using the velocity and turn rate the driver reports. The original passes on what Pimax's runtime says, and that has several faults.
 
-## Donations and Affiliates
-If you find this project helpful, consider supporting it through donations or using the affiliate links below:
+| Fault | What this version does |
+|---|---|
+| Pimax rotates the turn rate by the angle of the last recenter. After a recenter by 90°, nodding is reported as tilting. | Learns the twist from how the device really turns and undoes it. ([`PoseTurnRate.h`](CustomHeadsetOpenVR/src/Helpers/PoseTurnRate.h)) |
+| On some headsets the runtime reports a position as velocity ([#150](https://github.com/sboys3/CustomHeadsetOpenVR/issues/150)), which puts still devices centimeters off. | Checks whether the velocity fits the movement and measures its own if it doesn't. ([`PoseVelocity.h`](CustomHeadsetOpenVR/src/Helpers/PoseVelocity.h)) |
+| The headset's velocity belongs to a point 6 cm away from its position, so turning the head looks like moving it. | Learns that offset and removes it. ([`PoseVelocityOffset.h`](CustomHeadsetOpenVR/src/Helpers/PoseVelocityOffset.h)) |
+| Velocities are 6 to 14 ms older than the pose they come with. | Learns the delay for each controller and allows for it. For the headset it adds acceleration instead. ([`PoseAcceleration.h`](CustomHeadsetOpenVR/src/Helpers/PoseAcceleration.h)) |
 
-### Donation Links
-If my project improved your VR experience, consider donating.  
-[<img src="./CustomHeadsetGUI/public/patreon-logo.svg" height="24" alt="Patreon"> Patreon](https://patreon.com/SBoys3)  
-[<img src="./CustomHeadsetGUI/public/ko-fi-logo.svg" height="24" alt="Ko-fi"> Ko-fi](https://ko-fi.com/sboys3)  
+Headset, replayed from a recording of a real Dream Air SE, average error (rms) of the predicted pose:
 
-### Affiliate Links
-If my driver is a major factor in your decision of purchasing the Dream Air, use my affiliate link at no cost to you. You can use the affiliate links for other Pimax headsets to support me as well.  
-[<img src="./CustomHeadsetGUI/public/DreamAirHD.png" height="24" alt="Pimax"> Pimax with $25 off](https://pimax.com/products/pimax-dream-air/?discount=25SBOY3&ref=sboys3)  
+| | Original | This version |
+|---|---|---|
+| Turning, 24 ms ahead | 2.96° | 0.25° |
+| Turning, 40 ms ahead | 4.92° | 0.59° |
+| Moving, 24 ms ahead | 1.2 mm | 0.4 mm |
+| Moving, 40 ms ahead | 2.0 mm | 0.8 mm |
 
-## Building
-1. Clone the repository with `git clone https://github.com/sboys3/CustomHeadsetOpenVR.git`
-2. Navigate to the repository folder with `cd CustomHeadsetOpenVR` in the terminal.
-3. Pull the submodules with `git submodule update --init --recursive` then `git pull --recurse-submodules`
-4. Open the solution in Visual Studio.
-5. Change the configuration to Release.
-6. Build the solution. It will create the driver folder in `output` and copy it to the SteamVR drivers folder.
+How far off the original is when turning depends on the angle of the last recenter. In this recording the turn rate was twisted by 116°. If the angle happens to be near zero there is little to gain.
 
-To pull the latest changes, run `git pull --recurse-submodules`
+### Controllers
 
-### Building on Linux
-You may have to go back to older commits if the current one uses windows specific APIs, or submit a pull request with cross platform support. I do intend to maintain Linux compatibility, but currently none of the headsets work on Linux for reasons out of my control.
-1. Follow the cloning steps above
-2. `cd CustomHeadsetOpenVR/CustomHeadsetOpenVR`
-3. `mkdir build && cd build`
-4. `cmake .. -DCMAKE_BUILD_TYPE=Release`
-5. `make -j16`
-6. `rsync -a --delete CustomHeadsetOpenVR/ ~/.steam/steam/steamapps/common/SteamVR/drivers/CustomHeadsetOpenVR/`
+- **Jitter.** Pimax tracks a controller with its motion sensors and corrects it by camera about twenty times a second. Those corrections are the shaking. They are now spread over a short moment, while movement felt by the sensors goes through without delay. ([`PoseNudgeSmoother.h`](CustomHeadsetOpenVR/src/Helpers/PoseNudgeSmoother.h))
+- **Jumps.** When a lost controller is found again it glides to the right place instead of snapping there. ([`PoseJumpSmoother.h`](CustomHeadsetOpenVR/src/Helpers/PoseJumpSmoother.h))
+- **Flying away.** Now and then Pimax lets a lost controller drift off by meters. One that leaves arm's reach faster than 1 m/s is held for up to 2 seconds until the cameras find it. ([`PoseReachLimit.h`](CustomHeadsetOpenVR/src/Helpers/PoseReachLimit.h))
+- Buttons and sticks are read 200 instead of about 48 times a second, on a thread of their own.
+- Buttons are released when the connection to Pimax drops. Before, whatever was pressed stayed pressed.
+- A controller that is switched off no longer flickers between connected and disconnected, or shows up at the origin.
 
-### Manual Configuration
-Enter `%APPDATA%/CustomHeadset` into the file browser top bar to get to the settings folder.  
-Edit the `settings.json` file based on the [Config header file](./CustomHeadsetOpenVR/src/Config/Config.h)  
-Distortion profiles go in a folder named `Distortion` and they are referenced by their name.  
+Controllers, 24 ms ahead, from a three minute recording with the headset worn. The error is the distance to the recorded path, smoothed over 0.03 s. Jitter is the part of the change between 4 ms steps that isn't movement along that path. Left / right:
 
-### Closed Source Components
-The DRM related functionality on the Dream Air is not open source, but the released driver can be used with a compiled from source driver. When using Pimax EVO OpenPort, this is not necessary.
+| Hand speed | Error, original | Error, this version | Jitter, original | Jitter, this version |
+|---|---|---|---|---|
+| below 0.05 m/s | 1.5 / 2.0 mm | **2.3 / 3.1 mm** | 0.88 / 1.13 mm | 0.06 / 0.12 mm |
+| 0.05 to 0.3 m/s | 3.1 / 2.5 mm | **4.1 / 3.5 mm** | 1.58 / 1.40 mm | 0.26 / 0.24 mm |
+| 0.3 to 0.8 m/s | 4.2 / 4.2 mm | **4.4 / 4.5 mm** | 1.84 / 1.92 mm | 0.78 / 0.76 mm |
+| 0.8 to 1.6 m/s | 6.5 / 5.6 mm | 6.5 / 5.8 mm | 2.90 / 2.74 mm | 1.91 / 1.58 mm |
+| above 1.6 m/s | 12.3 / 12.9 mm | 11.7 / 11.7 mm | 4.29 / 3.15 mm | 2.60 / 1.52 mm |
 
-The `onlyHandlePrivateFunctionality` property allows you to run a compiled source driver alongside the closed-source driver. When set to `true` in the root of the config, it disables all functionality in the driver that contains private code except for the private code itself. This allows a compiled source driver to handle all the important parts of the driver. A driver without the closed source components is unaffected by the option.
+| Turning speed | Error, original | Error, this version |
+|---|---|---|
+| below 0.3 rad/s | 0.34 / 0.38° | 0.30 / 0.35° |
+| 0.3 to 1 rad/s | 1.2 / 1.2° | 0.6 / 0.6° |
+| 1 to 2 rad/s | 2.8 / 2.6° | 1.2 / 1.0° |
+| 2 to 5 rad/s | 7.7 / 6.8° | 1.7 / 1.5° |
+| above 5 rad/s | 15.8 / 13.3° | 2.4 / 1.9° |
 
-To use this feature:
+The bold values are the price of the smoothing: slow hands are about 1 mm further off than with the original, in exchange for about 6 to 15 times less jitter. If you don't want that trade, set `smoothControllerJumps` to `false`. The fastest row covers less than a second per hand, so don't read much into it.
 
-1. Build the driver from source following the steps above
-2. Rename the released driver folder, the DLL, and the name in `driver.vrdrivermanifest` to something else (e.g., `CustomHeadsetOpenVR_Private`)
-3. Set `onlyHandlePrivateFunctionality: true` in the root of your `settings.json` config file
-4. The closed-source driver will handle private functionality while your source-built driver handles everything else
+### Connection, starting and closing
 
+- SteamVR could hang when the connection to Pimax was lost at the wrong moment, because two threads waited for each other.
+- SteamVR could crash while closing, because the driver's threads kept using interfaces that were already gone.
+- Two threads could both create a Pimax session at startup.
+- While reconnecting, other threads could call Pimax's runtime with a session that wasn't ready yet.
+- While Pimax is still starting it already names the headset but reports no display size. The driver now waits for the real values, at most 10 seconds.
+- When the connection is lost, headset and controllers are reported as not tracked. Before, they could freeze in place as if nothing had happened.
+- A lost connection no longer counts as taking the headset off.
+- Empty poses without tracking data are no longer passed on as valid.
+- Gaze that hasn't changed for 3 seconds is reported as invalid instead of staying fixed on one spot.
+- Passthrough no longer uses an image that was never delivered.
 
-## Features
-- MeganeX and Dream Air
-	- [x] Running as a native headset
-	- [x] Ignore other headsets
-	- [x] Code to generate the distortion mesh
-	- [X] Darken the display when no motion is detected
-      * ⚠️Be careful with high brightnesses to avoid burn in on the MeganeX. This driver does not automatically dim the headset in bright scenes which may permanently dim the panel if viewed for many hours.
-	- [X] Support for non square outputs to light edges of the display
-	- [X] A good default distortion profile
-	- [X] A near perfect default distortion profile
-	- [X] Multiple distortion profiles
-	- [X] Hidden area mesh
-- Custom Shader
-	- [X] Support all native headsets (MeganeX, Dream Air, BSB 1&2, Index, Vive, etc)
-	- [X] Replace SteamVR compositor shaders at runtime
-	- [X] Configure contrast, chroma, and gamma
-	- [X] Subpixel shifts for the MeganeX and Vive
-	- [X] sRGB color correction for the MeganeX
-	- [X] Remove mura correction or black clamp for any native headset
-- Config
-	- [X] Define the structure of the config file
-	- [X] Create MeganeX section
-	- [X] Read config file
-	- [X] Hot reload when the config is changed
-	- [X] Load custom distortion profiles
-	- [ ] Define the structure for the overrides section
-- GUI
-	- [X] Create a Tauri project
-	- [X] Create a Angular project within it
-	- [X] Configure MeganeX settings
-	- [ ] Edit distortion profiles my dragging points on a curve
-	- [ ] Create overrides for any headset
-	- [X] Install the driver
-	- [ ] Change physical MeganeX settings
-- Driver
-	- [X] Linux build support
-	- [ ] Override any property of any SteamVR device based on the config
-	- [ ] Change device types
-	- [ ] Apply presets to devices ex: Vive tracker or generic headset
-	- [X] Output json file with information about SteamVR and devices for configuration utilities to use.
+### Settings and files
 
+- A change to the settings could be missed when several files changed at once, or when two changes came within one frame.
+- A malformed message to the settings pipe could end SteamVR.
+- The hidden area mesh was missing if the headset connected late.
+- Every change of the lens profile leaked memory.
+- `diagnostic.json` is only written when something in it has changed, not four times a second.
+- Building no longer needs the Pimax SDK in `C:\Program Files`.
+
+CPU use of the driver is about the same as before. The extra work is paid for by asking Pimax less often for things that rarely change, such as the battery level and the IPD, and by a cheaper lock.
+
+### New settings
+
+These go into the block of your headset, for example `dreamAirSE`, in `%APPDATA%\CustomHeadset\settings.json`. The GUI doesn't show them.
+
+| Setting | Default | |
+|---|---|---|
+| `smoothControllerJumps` | `true` | Everything under "Jitter", "Jumps" and "Flying away" above. |
+| `usePimaxVelocity` | `false` | Uses Pimax's velocities and turn rates unchanged, like the original. For comparing. |
+| `hiddenArea.lensAngle` | `0` (off) | Games skip everything further than this many degrees from the lens center. Hides 9 % of the image at 48 and 15 % at 46 with my field of view. With `hiddenArea.testMode` you see only the part that would be hidden. |
+
+## What it can't fix
+
+If the cameras don't see a controller, nobody knows where it is. The driver softens what happens then, but good light and no mirrors help more. I tried guessing the position during such gaps, and nothing was better than waiting.
+
+## Building and installing
+
+You need Visual Studio 2022 or its Build Tools with C++.
+
+```
+git clone --recurse-submodules https://github.com/Hemiize/CustomHeadsetOpenVR-DreamAirSE.git
+cd CustomHeadsetOpenVR-DreamAirSE
+msbuild CustomHeadsetOpenVR\CustomHeadsetOpenVR.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SolutionDir=%CD%\ /p:SkipPostBuild=true
+```
+
+Run this in the "x64 Native Tools Command Prompt". Without `SkipPostBuild` the build copies the driver into SteamVR's own folder.
+
+1. Install sboys3's [release 1.3.1](https://github.com/sboys3/CustomHeadsetOpenVR/releases/tag/1.3.1) as described there and check that it works.
+2. Close SteamVR.
+3. In the folder of that release, back up `CustomHeadsetOpenVR\bin\win64\driver_CustomHeadsetOpenVR.dll` and replace it with the one from `output\CustomHeadsetOpenVR\bin\win64`.
+
+To go back, copy the old file back. Installing a new release from sboys3 also replaces it.
+
+As with any build from source, the closed-source part of the original for the Dream Air's DRM is missing. With Pimax EVO's Open Port you don't need it.
+
+## What else is in here
+
+**[tools](tools)**, small helpers for using the headset this way. They need Python on Windows and have no other dependencies.
+
+- `pi-recenter/pi_recenter.py` recenters SteamVR when you press the Pi button, which the driver ignores.
+- `eye-osc/eye_osc_bridge.py` sends the eye tracking to VRChat. Pimax's own option only works with Pimax's compositor. It also restarts the eye tracker when it hangs, the same way as jcooray's PimaxEyeTrackingMonitor.
+- `ovras-bindings` has a binding for OVR Advanced Settings that puts space drag on the left Y button and nothing else.
+
+**[test-rig](test-rig)**, which runs the driver in a real SteamVR server against a simulated Pimax runtime, with dropped connections, tracking glitches and controllers that are switched off. The `*_test.cmd` files check the filters on their own. See its [README](test-rig/README.md).
 
 ## License
-This project is licensed under the GPLv2 license. See the LICENSE file for more details.
-I may relicense this project for to allow for use that GPLv2 does not allow for so be aware of that when you contribute
 
-## Contributing
-By committing to this repository you give me the right to relicense your code for others to use. If you want to make a significant contribution but do not want to comply with this, mark your code as such and let me know so I will be able to remove it if I need to.
+sboys3's driver is under the GPLv2, so this version is too, see [LICENCE.md](LICENCE.md). You may use, change and share it, but keep the copyright notices, say what you changed, and publish your source under the same license if you share a build.
 
-Try to keep the coding style consistent with existing files. But other than keeping tabbing consistent, I will not enforce strict guidelines.
-
-
-## Supporters
-Thanks to everyone who has shown appreciation to me for this project. It has been an amazing experience having so many people thank me for my work. I really appreciate the kind words you all had for me and I have a special appreciation to those who went a step further and donated.
-
-<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="80" height="80"><img/></picture> [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/df8e8bbdb98cda795b9602697ea50542.jpg" width="64" height="64"><img/></picture>]( https://t.me/realtavirtualevr "") [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default.png" width="64" height="64"><img/></picture>](# "GoodyearBiff") [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/773d6805d3aa80d1316a26ec1b364379.jpg" width="64" height="64"><img/></picture>](https://github.com/gregtakacs "Greg Takacs") <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="64" height="64"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="64" height="64"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="64" height="64"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="64" height="64"><img/></picture> [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/7ac08ea782441bede3916424fc32bc0b.jpg" width="64" height="64"><img/></picture>](https://www.youtube.com/@Essentia-Channel "Essentia") [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/3e9ac621e70bbe27c69d79f346c30491.jpg" width="64" height="64"><img/></picture>](https://www.youtube.com/c/VRFlightSimGuy "VR Flight Sim Guy") <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="64" height="64"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="64" height="64"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="64" height="64"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="64" height="64"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/f2abff6a17e0ff18d125e7ba7b003fb2.png" width="48" height="48"><img/></picture>](https://hookmanuk.itch.io/ "hookman") <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/7ddc5c7cc7adf41aff1285ac1cd10ba0.jpg" width="48" height="48"><img/></picture>](# "Richard Åsberg (WebMaximus)") <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="48" height="48"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/04c6935fd569b309d57c3c0a51bea463.jpg" width="32" height="32"><img/></picture>](https://www.artstation.com/cless "") <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/cbcb907081b8d18f7bcc2755ef8f72ef.jpg" width="32" height="32"><img/></picture>](https://github.com/hsinyu-chen "hsin yu,chen") [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default.png" width="32" height="32"><img/></picture>](# "Nick Babalis") [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/faec663d3c4ea4ce4341e621eaeab573.jpg" width="32" height="32"><img/></picture>](https://www.youtube.com/@MartydudeVR "MartydudeVR") <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> [<picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default.png" width="32" height="32"><img/></picture>](# "SparkerInVR") <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> <picture><img src="https://raw.githubusercontent.com/sboys3/supporters/main/icons/default-anon.png" width="32" height="32"><img/></picture> 
-
-If you want your info displayed, send me a message on the platform you donated on. You can tell me where to get an icon, a name to display when hovered, and a link to wherever you want. You can provide any combination of the 3 and I will add it. Alternatively you can remain autonomous as a generic icon. I can always change it for you in the future, but information will stay in github history forever.
+My changes and the files marked with my name are Copyright (C) 2026 hemiize. The scripts in `tools` don't contain any of the driver's code and are under the [MIT license](tools/LICENSE): do what you like with them, but keep my name in it.

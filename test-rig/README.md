@@ -1,0 +1,42 @@
+# Test rig
+
+Everything here needs Windows and Visual Studio 2022 or its Build Tools with C++. The `.cmd` files find the compiler themselves.
+
+## Filters on their own
+
+`smoother_test.cmd`, `turn_test.cmd`, `offset_test.cmd`, `nudge_test.cmd`, `reach_test.cmd` and `mask_test.cmd` compile the driver's headers into a small program and check them on made-up movement. SteamVR isn't needed.
+
+Some also replay recordings of a real headset and skip that part if the file is missing. The recordings show how a person moves, so they are not in the repository. To make your own, start Pimax's software, put the headset on and run:
+
+```
+record.cmd recording-dream-air-se.txt 60
+```
+
+`replay.cmd` prints how far off the prediction is on that recording: without prediction, with Pimax's values as in the original driver, and with this driver. The limits in `nudge_test` were set on my recording, so yours may miss one without anything being wrong. `turn_test` uses a recording attached to [issue #150](https://github.com/sboys3/CustomHeadsetOpenVR/issues/150), saved as `recording-crystal-og.txt`.
+
+## The whole driver
+
+```
+build.cmd
+python run.py <driver folder> [seconds] [NAME=VALUE ...]
+```
+
+This starts SteamVR's server with a copy of the driver, in which the name of Pimax's DLL is replaced by a simulated one (`mock.cpp`). SteamVR's settings, logs and `%APPDATA%` are redirected to the folder `box`, so your own setup isn't touched. SteamVR must be closed. At the end it prints how far the poses SteamVR hands out are from the simulated truth.
+
+`<driver folder>` is the one containing `driver.vrdrivermanifest`.
+
+| Option | |
+|---|---|
+| `MOCK_VEL=true` | Real velocities, as on the Dream Air SE. Without it the simulated runtime has the fault from issue #150. |
+| `MOCK_AGE=11` | Velocities are this many ms older than the pose. |
+| `MOCK_GLITCH=1`, `2` | Controller tracking glitches and snaps back. |
+| `MOCK_LOST=1`, `MOCK_RUNAWAY=1` | A controller loses tracking, or flies away. |
+| `MOCK_OFF=1` | A controller is switched off and on. |
+| `MOCK_OUT=12`, `MOCK_DROP=s` | The connection to the runtime drops. |
+| `MOCK_STALL=60` | The runtime answers late by this many ms. |
+| `BADPIPE=1` | Malformed messages to the settings pipe. |
+| `QUIT=1` | Lets the server close by itself and checks how it ends. |
+
+There are more, look at the `extra.pop` lines in `run.py` and the calls to `Env` in `mock.cpp`. `REAL=1` uses the real headset instead.
+
+`cpu.py` takes the same arguments with a label after the folder and shows the CPU time by thread.

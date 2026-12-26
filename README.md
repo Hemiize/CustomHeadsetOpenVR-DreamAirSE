@@ -125,7 +125,7 @@ Run this in the "x64 Native Tools Command Prompt". Without `SkipPostBuild` the b
 
 1. Install sboys3's [release 1.3.1](https://github.com/sboys3/CustomHeadsetOpenVR/releases/tag/1.3.1) as described there and check that it works.
 2. Close SteamVR.
-3. In the folder of that release, back up `CustomHeadsetOpenVR\bin\win64\driver_CustomHeadsetOpenVR.dll` and replace it with the one from `output\CustomHeadsetOpenVR\bin\win64`.
+3. In the folder of that release, back up `CustomHeadsetOpenVR\bin\win64\driver_CustomHeadsetOpenVR.dll` and replace it with the one from `output\CustomHeadsetOpenVR\bin\win64`. Do the same with `resources\shaders\d3d11\distort_ps_layered.hlsl`, the new one is in `CustomHeadsetOpenVR\DriverFiles`. It is only used if you turn on the custom shader.
 
 To go back, copy the old file back. Installing a new release from sboys3 also replaces it.
 

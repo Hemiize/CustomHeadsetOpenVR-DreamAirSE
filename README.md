@@ -67,7 +67,7 @@ Controllers, 24 ms ahead, from a three minute recording with the headset worn. T
 | 2 to 5 rad/s | 7.7 / 6.8° | 1.7 / 1.5° |
 | above 5 rad/s | 15.8 / 13.3° | 2.4 / 1.9° |
 
-The bold values are the price of the smoothing: slow hands are about 1 mm further off than with the original, in exchange for about 6 to 15 times less jitter. If you don't want that trade, set `smoothControllerJumps` to `false`. The fastest row covers less than a second per hand, so don't read much into it.
+The bold values are the price of the smoothing: slow hands are about 1 mm further off than with the original, in exchange for about 6 to 15 times less jitter. How much of that trade you want is up to you, see `controllerSmoothing` below. The fastest row covers less than a second per hand, so don't read much into it.
 
 ### Connection, starting and closing
 
@@ -100,6 +100,7 @@ These go into the block of your headset, for example `dreamAirSE`, in `%APPDATA%
 | Setting | Default | |
 |---|---|---|
 | `smoothControllerJumps` | `true` | Everything under "Jitter", "Jumps" and "Flying away" above. |
+| `controllerSmoothing` | `1` | How much of the jitter is taken out, from 0 to 1. At 0.8 about a quarter of the lost accuracy is back, for roughly two to three times the jitter in slow hands. At 0.5 it is about two thirds, for three to seven times. |
 | `usePimaxVelocity` | `false` | Uses Pimax's velocities and turn rates unchanged, like the original. For comparing. |
 | `hiddenArea.lensAngle` | `0` (off) | Games skip everything further than this many degrees from the lens center. Hides 9 % of the image at 48 and 15 % at 46 with my field of view. With `hiddenArea.testMode` you see only the part that would be hidden. |
 

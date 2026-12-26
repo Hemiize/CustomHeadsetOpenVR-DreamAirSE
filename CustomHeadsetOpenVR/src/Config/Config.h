@@ -315,6 +315,9 @@ public:
 		bool usePimaxVelocity = false;
 		// if sudden jumps of the controllers should be turned into a short glide
 		bool smoothControllerJumps = true;
+		// How much of the controller jitter is taken out while smoothControllerJumps is on, from 0 to 1. Less is closer to the
+		// tracked position but shakes more.
+		double controllerSmoothing = 1;
 	};
 	
 	class MeganeX8KConfig : public BaseHeadsetConfig{

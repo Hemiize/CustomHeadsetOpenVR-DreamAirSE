@@ -16,6 +16,7 @@
 #include "../Helpers/vr_blockqueue.h"
 
 #include <DirectXMath.h>
+#include <algorithm>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -29,6 +30,7 @@ static constexpr uint64_t k_UniverseId = 30;
 // Copies of the settings for the tracking thread, which must not read the config while it is being reloaded.
 static std::atomic<bool> s_usePimaxVelocity = false;
 static std::atomic<bool> s_smoothControllerJumps = true;
+static std::atomic<double> s_controllerSmoothing = 1;
 static std::atomic<bool> s_recenterPlayspace = true;
 
 // Fills in the velocities of a pose. velocityOffset is optional.
@@ -443,8 +445,9 @@ private:
 
 		const double(&offset)[3] = nudgeSmoother.PositionOffset();
 		const double(&turn)[3] = nudgeSmoother.RotationOffset();
-		position = XMVectorAdd(position, XMVectorSet((float)offset[0], (float)offset[1], (float)offset[2], 0));
-		const XMVECTOR turnVector = XMVectorSet((float)turn[0], (float)turn[1], (float)turn[2], 0);
+		const float strength = (float)s_controllerSmoothing.load();
+		position = XMVectorAdd(position, XMVectorScale(XMVectorSet((float)offset[0], (float)offset[1], (float)offset[2], 0), strength));
+		const XMVECTOR turnVector = XMVectorScale(XMVectorSet((float)turn[0], (float)turn[1], (float)turn[2], 0), strength);
 		const float angle = XMVectorGetX(XMVector3Length(turnVector));
 		if (angle > 1e-6f) {
 			rotation = XMQuaternionNormalize(XMQuaternionMultiply(rotation, XMQuaternionRotationAxis(turnVector, angle)));
@@ -602,6 +605,7 @@ void PimaxSlamDriver::RunFrame() {
 	}
 	s_usePimaxVelocity = GetHeadsetConfig().usePimaxVelocity;
 	s_smoothControllerJumps = GetHeadsetConfig().smoothControllerJumps;
+	s_controllerSmoothing = std::clamp(GetHeadsetConfig().controllerSmoothing, 0.0, 1.0);
 	s_recenterPlayspace = GetHeadsetConfig().recenterPimaxPlayspace;
 
 	std::optional<shared_lock_guard<std::shared_mutex>> lock(std::in_place, PimaxCommon::pvrLock);

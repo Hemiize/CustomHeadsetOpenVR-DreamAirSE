@@ -218,6 +218,9 @@ void parseBaseHeadsetConfig(json headsetData, Config::BaseHeadsetConfig& headset
 		if(headsetData["smoothControllerJumps"].is_boolean()){
 			pimaxConfig->smoothControllerJumps = headsetData["smoothControllerJumps"].get<bool>();
 		}
+		if(headsetData["controllerSmoothing"].is_number()){
+			pimaxConfig->controllerSmoothing = headsetData["controllerSmoothing"].get<double>();
+		}
 	}
 }
 
@@ -685,6 +688,7 @@ ordered_json baseHeadsetInfo(Config::BaseHeadsetConfig& headsetConfig){
 		result["pimaxLegacyHandTrackingInput"] = pimaxConfig->pimaxLegacyHandTrackingInput;
 		result["usePimaxVelocity"] = pimaxConfig->usePimaxVelocity;
 		result["smoothControllerJumps"] = pimaxConfig->smoothControllerJumps;
+		result["controllerSmoothing"] = pimaxConfig->controllerSmoothing;
 	}
 	return result;
 }

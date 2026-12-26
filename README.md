@@ -91,7 +91,7 @@ The bold values are the price of the smoothing: slow hands are about 1 mm furthe
 - `diagnostic.json` is only written when something in it has changed, not four times a second.
 - Building no longer needs the Pimax SDK in `C:\Program Files`.
 
-CPU use of the driver is about the same as before. The extra work is paid for by asking Pimax less often for things that rarely change, such as the battery level and the IPD, and by a cheaper lock.
+The driver needs a little more CPU time than the original, 2.2 instead of 2.0 % of one core with the simulated headset. Most of the extra work is made up for by asking Pimax less often for things that rarely change, such as the battery level and the IPD, and by a cheaper lock.
 
 ### New settings
 

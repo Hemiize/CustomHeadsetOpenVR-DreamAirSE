@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #include "AAPVRBlocker.h"
 
 #ifdef _WIN32
@@ -6,10 +7,6 @@
 #include "../Driver/DriverLog.h"
 #include "../Config/ConfigLoader.h"
 
-
-#ifdef PVR_EXISTS
-	#include "C:/Program Files/Pimax/Sdk/Include/PVR_API.h"
-#endif
 
 #include <windows.h>
 #include <string>

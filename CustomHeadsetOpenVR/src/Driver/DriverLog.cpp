@@ -1,8 +1,11 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 //============ Copyright (c) Valve Corporation, All rights reserved. ============
 #include "DriverLog.h"
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <mutex>
+#include <shared_mutex>
 
 #if !defined( WIN32 )
 #define vsnprintf_s vsnprintf
@@ -12,7 +15,20 @@
 #include "windows.h"
 #endif
 
+// SteamVR's log goes away when the driver is cleaned up, but some background threads run until the process ends.
+static std::shared_mutex logLock;
+static bool logClosed = false;
+
+void CloseDriverLog(){
+	std::unique_lock<std::shared_mutex> lock(logLock);
+	logClosed = true;
+}
+
 void DriverLogString( const char *buf ){
+	std::shared_lock<std::shared_mutex> lock(logLock);
+	if(logClosed){
+		return;
+	}
 	#ifdef DRIVER_LOG_USE_STDOUT
 	// standalone build without OpenVR, write straight to stdout
 	printf( "%s\n", buf );

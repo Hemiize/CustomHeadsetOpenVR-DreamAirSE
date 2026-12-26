@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #include "DeviceProvider.h"
 #include "DriverLog.h"
 #include "DeviceShim.h"
@@ -132,7 +133,11 @@ const char *const *CustomHeadsetDeviceProvider::GetInterfaceVersions(){
 bool CustomHeadsetDeviceProvider::ShouldBlockStandbyMode(){
 	return false;
 }
-void CustomHeadsetDeviceProvider::Cleanup(){}
+void CustomHeadsetDeviceProvider::Cleanup(){
+	// SteamVR's interfaces are gone after this returns, so nothing in the background may use them anymore.
+	PimaxCommon::StopPvrThread();
+	CloseDriverLog();
+}
 void CustomHeadsetDeviceProvider::EnterStandby(){}
 void CustomHeadsetDeviceProvider::LeaveStandby(){}
 

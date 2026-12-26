@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #pragma once
 #include "../Driver/DeviceShim.h"
 #include "../Driver/DeviceProvider.h"
@@ -43,6 +44,8 @@ public:
 	bool needsDistortionFinalization = true;
 	// the offset used for burn in prevention
 	float fovBurnInOffset = 0;
+	// the hidden area has to be sent once even if the settings did not change since the last frame
+	bool hiddenAreaSent = false;
 	// last color multiplier applied
 	ConfigColor lastColorMultiplier = {};
 	// last time the headset was detected as moving

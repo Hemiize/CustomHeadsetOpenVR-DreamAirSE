@@ -1,7 +1,9 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #pragma once
 #include "BaseHeadset.h"
 #include "../Helpers/PimaxCommon.h"
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 class PimaxSlamDriver : public BaseHeadsetShim, public PimaxCommon {
@@ -24,7 +26,16 @@ public:
 
 private:
 	void PvrTrackingThread();
+	void PvrInputThread();
 
 	std::thread pvrTrackingThread;
+	std::thread pvrInputThread;
 	std::atomic<bool> pvrTrackingRunning;
+
+	// only used by RunPvrBackground()
+	std::chrono::steady_clock::time_point nextConfigWrite = {};
+	std::chrono::steady_clock::time_point nextControllerCheck = {};
+	std::chrono::steady_clock::time_point nextButtonRefresh = {};
+	bool sentSystemClick = false;
+	bool sentDoubleTap = false;
 };

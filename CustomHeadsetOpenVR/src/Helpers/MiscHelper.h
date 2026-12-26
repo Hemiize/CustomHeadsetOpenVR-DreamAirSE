@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #pragma once
 
 #include <string>
@@ -39,49 +40,41 @@ void UnregisterGlobalHotkey(int vkCode);
 // This also avoids locking more than once per thread, which can result in deadlocks once non-shared locks are called. This can happen because a thread can be shared locked, and then when another thread requests the exclusive lock, the second shared lock within a thread will be blocked. Therefore, the first lock never gets freed. By preventing more than one lock per thread, this problem is mitigated.
 template<typename MutexType>
 class shared_lock_guard { // match c++ std style for definition, maybe some day this can be removed in favor of one in std::
-	MutexType& _mutex;
+	// How often the current thread holds each mutex. Only this thread uses it, so counting needs no lock of its own.
+	struct Held {
+		MutexType* mutex;
+		int count;
+	};
+	static constexpr int maxHeld = 8;
+	static inline thread_local Held held[maxHeld] = {};
 
-private:
-	// Map of mutex pointer -> (thread id -> lock count), so each mutex tracks its own per-thread lock counts
-	static std::map<void*, std::map<std::thread::id, int>> currentlyLockedThreads;
-	static std::mutex lockMapMutex;
-	// for easy debugging
-	std::map<std::thread::id, int>* currentlyLockedThreadsPtr = nullptr;
+	MutexType& _mutex;
+	Held* entry = nullptr;
 
 public:
 	explicit inline shared_lock_guard(MutexType& mutex) : _mutex(mutex) {
-		auto threadId = std::this_thread::get_id();
-		void* mutexPtr = static_cast<void*>(static_cast<MutexType*>(&_mutex));
-		lockMapMutex.lock();
-		std::map<std::thread::id, int>& threadMap = currentlyLockedThreads[mutexPtr];
-		int currentCount = threadMap[threadId];
-		currentlyLockedThreadsPtr = &threadMap;
-		lockMapMutex.unlock();
-		if(currentCount == 0){
-			_mutex.lock_shared();
+		for(Held& candidate : held){
+			if(candidate.count > 0 && candidate.mutex == &mutex){
+				candidate.count++;
+				entry = &candidate;
+				return;
+			}
 		}
-		lockMapMutex.lock();
-		threadMap[threadId] = currentCount + 1;
-		lockMapMutex.unlock();
+		_mutex.lock_shared();
+		for(Held& candidate : held){
+			if(candidate.count == 0){
+				candidate = {&mutex, 1};
+				entry = &candidate;
+				return;
+			}
+		}
 	}
 	inline ~shared_lock_guard() {
-		auto threadId = std::this_thread::get_id();
-		void* mutexPtr = static_cast<void*>(static_cast<MutexType*>(&_mutex));
-		lockMapMutex.lock();
-		std::map<std::thread::id, int>& threadMap = currentlyLockedThreads[mutexPtr];
-		int currentCount = threadMap[threadId];
-		lockMapMutex.unlock();
-		if(currentCount == 1){
+		// Without an entry this guard locked on its own, because the thread holds more mutexes than can be counted.
+		if(!entry || --entry->count == 0){
 			_mutex.unlock_shared();
 		}
-		lockMapMutex.lock();
-		threadMap[threadId] = currentCount - 1;
-		lockMapMutex.unlock();
 	}
+	shared_lock_guard(const shared_lock_guard&) = delete;
+	shared_lock_guard& operator=(const shared_lock_guard&) = delete;
 };
-
-template<typename T>
-std::map<void*, std::map<std::thread::id, int>> shared_lock_guard<T>::currentlyLockedThreads;
-
-template<typename T>
-std::mutex shared_lock_guard<T>::lockMapMutex;

@@ -1,7 +1,9 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #pragma once
 #include "../Config/Config.h"
 
 #include <atomic>
+#include <chrono>
 #include <string>
 #include <thread>
 #include <shared_mutex>
@@ -38,6 +40,8 @@ public:
 #endif
 	static PimaxInfo GetInfo();
 	static bool TryDirectConnection();
+	// stops the thread that manages the connection to Pimax, for when SteamVR is closing
+	static void StopPvrThread();
 	static bool IsPimaxLighthouseDevice(std::string_view model, std::string_view manufacturer);
 	static bool IsLighthouseHeadsetConnected();
 	static bool IsSlamHeadsetConnected();
@@ -68,6 +72,11 @@ protected:
 
 	void GetHmdButtonsState(bool& systemButton, bool& doubleTap);
 
+#ifdef PVR_EXISTS
+	// The status that the PVR thread has just read. Only for RunPvrBackground().
+	static const pvrHmdStatus* GetLatestHmdStatus();
+#endif
+
 private:
 	virtual void RunPvrBackground() {}
 #ifdef PVR_EXISTS
@@ -78,6 +87,7 @@ private:
 	std::atomic<bool> eyeTrackingRunning;
 	uint32_t lastSceneApplicationPid = 0;
 	bool isLibMagicEnabled = false;
+	std::chrono::steady_clock::time_point nextMagicPoll = {};
 
 	friend void PvrThread();
 #endif

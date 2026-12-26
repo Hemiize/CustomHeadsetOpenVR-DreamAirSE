@@ -1,4 +1,6 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #pragma once
+#include <array>
 #include "Config.h"
 #include <string>
 #include <vector>
@@ -105,6 +107,9 @@ private:
 	bool hasLoggedConfigFileNotFound = false;
 	std::mutex infoWriteLock;
 	std::mutex diagnosticWriteLock;
+	std::array<double, 9> lastDiagnosticValues = {};
+	bool diagnosticWritten = false;
+	int diagnosticSkipped = 0;
 	// whether the read-only override client has been started
 	bool overrideClientStarted = false;
 	// whether the override client thread should keep running

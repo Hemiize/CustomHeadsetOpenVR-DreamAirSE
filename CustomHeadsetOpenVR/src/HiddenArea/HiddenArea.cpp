@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #include "HiddenArea.h"
 #include "../Config/Config.h"
 #include "../Driver/DriverLog.h"
@@ -12,7 +13,71 @@ static constexpr vr::HmdVector2_t makeHmdVec2(double x, double y) {
 	return { static_cast<float>(x), static_cast<float>(y) };
 }
 
-std::vector<vr::HmdVector2_t> HiddenArea::CreateHiddenAreaMesh(const vr::EVREye eye, const vr::EHiddenAreaMeshType meshType, const HiddenAreaMeshConfig& config)
+// The outline of what stays visible with a round lens: inside of the circle and of the rounded corners.
+static std::vector<vr::HmdVector2_t> LensOutline(const HiddenArea::View& view, double lensAngle, const std::array<std::array<double, 3>, 4>& corners,
+	std::vector<vr::HmdVector2_t>& border)
+{
+	const double width = view.right - view.left;
+	const double height = std::abs(view.top - view.bottom);
+	const double bottom = std::min(view.top, view.bottom);
+	const double radius = std::tan(std::clamp(lensAngle, 30.0, 80.0) * kPi / 180.0);
+
+	const auto isVisible = [&](double u, double v) {
+		for (const auto& corner : corners) {
+			const double du = u - corner[0];
+			const double dv = v - corner[1];
+			// only between the center of the rounding and the corner of the image
+			if (du * (corner[0] - 0.5) > 0 && dv * (corner[1] - 0.5) > 0 && du * du + dv * dv > corner[2] * corner[2]) {
+				return false;
+			}
+		}
+		// The upper and lower half are not equally high. Leave visible what is inside either way up, and with the lens
+		// center on either side.
+		for (const double y : { bottom + v * height, bottom + (1 - v) * height }) {
+			for (const double shift : { -view.uncertainty, view.uncertainty }) {
+				if (std::hypot(view.left + u * width + shift, y) <= radius) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+
+	// Walk around the center once, also exactly through the corners of the image.
+	std::vector<double> angles;
+	for (int i = 0; i < 96; i++) {
+		angles.push_back(-kPi + 2 * kPi * i / 96);
+	}
+	for (const double x : { -0.5, 0.5 }) {
+		for (const double y : { -0.5, 0.5 }) {
+			angles.push_back(std::atan2(y, x));
+		}
+	}
+	std::sort(angles.begin(), angles.end());
+
+	std::vector<vr::HmdVector2_t> outline;
+	for (const double angle : angles) {
+		const double x = std::cos(angle);
+		const double y = std::sin(angle);
+		const double edge = 0.5 / std::max(std::abs(x), std::abs(y));
+		double inside = 0;
+		double outside = edge;
+		if (isVisible(0.5 + x * edge * 0.9999, 0.5 + y * edge * 0.9999)) {
+			inside = edge;
+		} else {
+			for (int i = 0; i < 30; i++) {
+				const double middle = (inside + outside) / 2;
+				(isVisible(0.5 + x * middle, 0.5 + y * middle) ? inside : outside) = middle;
+			}
+		}
+		outline.push_back(makeHmdVec2(0.5 + x * inside, 0.5 + y * inside));
+		border.push_back(makeHmdVec2(0.5 + x * edge, 0.5 + y * edge));
+	}
+	return outline;
+}
+
+std::vector<vr::HmdVector2_t> HiddenArea::CreateHiddenAreaMesh(const vr::EVREye eye, const vr::EHiddenAreaMeshType meshType, const HiddenAreaMeshConfig& config,
+	const View& view)
 {
 	if (meshType != vr::k_eHiddenAreaMesh_Standard && meshType != vr::k_eHiddenAreaMesh_Inverse && meshType != vr::k_eHiddenAreaMesh_LineLoop) {
 		DriverLog("CreateHiddenAreaMesh: Invalid hidden area mesh type %d", static_cast<int>(meshType));
@@ -52,6 +117,30 @@ std::vector<vr::HmdVector2_t> HiddenArea::CreateHiddenAreaMesh(const vr::EVREye 
 
 	// Create the mesh
 	std::vector<vr::HmdVector2_t> mesh;
+
+	if (config.lensAngle > 0 && view.right > view.left && view.top != view.bottom && !isLineLoop) {
+		std::array<std::array<double, 3>, 4> roundings;
+		for (size_t i = 0; i < corners.size(); i++) {
+			roundings[i] = { corners[i].centerX, corners[i].centerY, corners[i].radius };
+		}
+		std::vector<vr::HmdVector2_t> border;
+		const std::vector<vr::HmdVector2_t> outline = LensOutline(view, config.lensAngle, roundings, border);
+		for (size_t i = 0; i < outline.size(); i++) {
+			const size_t next = (i + 1) % outline.size();
+			if (!isCornerMesh) {
+				mesh.insert(mesh.end(), { { 0.5f, 0.5f }, outline[i], outline[next] });
+				continue;
+			}
+			const auto isAtBorder = [&](size_t j) {
+				return outline[j].v[0] == border[j].v[0] && outline[j].v[1] == border[j].v[1];
+			};
+			if (!isAtBorder(i) || !isAtBorder(next)) {
+				mesh.insert(mesh.end(), { outline[i], border[i], border[next] });
+				mesh.insert(mesh.end(), { outline[i], border[next], outline[next] });
+			}
+		}
+		return mesh;
+	}
 
 	double baseAngle = 0.f;
 	const double angleIncr = kPi/(2.0 * (segments - 1));

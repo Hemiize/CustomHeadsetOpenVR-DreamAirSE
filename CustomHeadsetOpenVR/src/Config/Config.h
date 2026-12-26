@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #pragma once
 #include <string>
 #include <vector>
@@ -24,10 +25,12 @@ struct HiddenAreaMeshConfig {
 	double radiusBottomInner = 0.25;
 	double radiusBottomOuter = 0.25;
 	bool autoHiddenArea = false;
+	// Also hides everything further than this many degrees from the center of the lens, for games to skip. 0 is off.
+	double lensAngle = 0;
 
 	constexpr bool operator==(const HiddenAreaMeshConfig& other) const {
-		return std::tie(this->enable, this->testMode, this->detailLevel, this->radiusTopOuter, this->radiusTopInner, this->radiusBottomInner, this->radiusBottomOuter, this->autoHiddenArea) ==
-		       std::tie(other.enable, other.testMode, other.detailLevel, other.radiusTopOuter, other.radiusTopInner, other.radiusBottomInner, other.radiusBottomOuter, other.autoHiddenArea);
+		return std::tie(this->enable, this->testMode, this->detailLevel, this->radiusTopOuter, this->radiusTopInner, this->radiusBottomInner, this->radiusBottomOuter, this->autoHiddenArea, this->lensAngle) ==
+		       std::tie(other.enable, other.testMode, other.detailLevel, other.radiusTopOuter, other.radiusTopInner, other.radiusBottomInner, other.radiusBottomOuter, other.autoHiddenArea, other.lensAngle);
 	}
 	constexpr bool operator!=(const HiddenAreaMeshConfig& other) const {
 		return !(this->operator==(other));
@@ -308,6 +311,10 @@ public:
 		bool enablePimaxHandTracking = false;
 		// if the legacy bone transform translation should be used, for testing
 		bool pimaxLegacyHandTrackingInput = false;
+		// if the velocities reported by Pimax should be used instead of the ones measured from the poses, for testing
+		bool usePimaxVelocity = false;
+		// if sudden jumps of the controllers should be turned into a short glide
+		bool smoothControllerJumps = true;
 	};
 	
 	class MeganeX8KConfig : public BaseHeadsetConfig{

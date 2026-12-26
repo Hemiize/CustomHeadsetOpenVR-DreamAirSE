@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #include "ConfigLoader.h"
 #include <map>
 #include <thread>
@@ -183,6 +184,7 @@ void parseBaseHeadsetConfig(json headsetData, Config::BaseHeadsetConfig& headset
 		if(hiddenAreaJson["radiusBottomInner"].is_number()){ newHiddenArea.radiusBottomInner = hiddenAreaJson["radiusBottomInner"].get<double>(); }
 		if(hiddenAreaJson["radiusBottomOuter"].is_number()){ newHiddenArea.radiusBottomOuter = hiddenAreaJson["radiusBottomOuter"].get<double>(); }
 		if(hiddenAreaJson["autoHiddenArea"].is_boolean()){ newHiddenArea.autoHiddenArea = hiddenAreaJson["autoHiddenArea"].get<bool>(); }
+		if(hiddenAreaJson["lensAngle"].is_number()){ newHiddenArea.lensAngle = hiddenAreaJson["lensAngle"].get<double>(); }
 	}
 	if(json& stationaryDimmingJson = headsetData["stationaryDimming"]; stationaryDimmingJson.is_object()){
 		auto& newStationaryDimming = headsetConfig.stationaryDimming;
@@ -209,6 +211,12 @@ void parseBaseHeadsetConfig(json headsetData, Config::BaseHeadsetConfig& headset
 		}
 		if(headsetData["pimaxLegacyHandTrackingInput"].is_boolean()){
 			pimaxConfig->pimaxLegacyHandTrackingInput = headsetData["pimaxLegacyHandTrackingInput"].get<bool>();
+		}
+		if(headsetData["usePimaxVelocity"].is_boolean()){
+			pimaxConfig->usePimaxVelocity = headsetData["usePimaxVelocity"].get<bool>();
+		}
+		if(headsetData["smoothControllerJumps"].is_boolean()){
+			pimaxConfig->smoothControllerJumps = headsetData["smoothControllerJumps"].get<bool>();
 		}
 	}
 }
@@ -531,7 +539,11 @@ void ConfigLoader::ParseConfig(){
 		{
 			std::lock_guard<std::mutex> lock(driverConfigLock);
 			Config oldConfig = driverConfig;
-			driverConfigOld = driverConfig;
+			// When the last change has not been applied yet, keep comparing against the settings that are in use.
+			// Otherwise that change is never noticed.
+			if(!driverConfig.hasBeenUpdated){
+				driverConfigOld = driverConfig;
+			}
 			driverConfig = newConfig;
 			freeLighthouseOverrides(oldConfig.lighthouseOverrides);
 		}
@@ -653,6 +665,7 @@ ordered_json baseHeadsetInfo(Config::BaseHeadsetConfig& headsetConfig){
 			{"radiusBottomInner", headsetConfig.hiddenArea.radiusBottomInner},
 			{"radiusBottomOuter", headsetConfig.hiddenArea.radiusBottomOuter},
 			{"autoHiddenArea", headsetConfig.hiddenArea.autoHiddenArea},
+			{"lensAngle", headsetConfig.hiddenArea.lensAngle},
 		}},
 		{"stationaryDimming", {
 			{"enable", headsetConfig.stationaryDimming.enable},
@@ -670,6 +683,8 @@ ordered_json baseHeadsetInfo(Config::BaseHeadsetConfig& headsetConfig){
 		result["forcePimaxPassthrough"] = pimaxConfig->forcePimaxPassthrough;
 		result["enablePimaxHandTracking"] = pimaxConfig->enablePimaxHandTracking;
 		result["pimaxLegacyHandTrackingInput"] = pimaxConfig->pimaxLegacyHandTrackingInput;
+		result["usePimaxVelocity"] = pimaxConfig->usePimaxVelocity;
+		result["smoothControllerJumps"] = pimaxConfig->smoothControllerJumps;
 	}
 	return result;
 }
@@ -897,6 +912,19 @@ void ConfigLoader::ReadInfo(){
 void ConfigLoader::WriteDiagnosticInfo(){
 	std::lock_guard<std::mutex> lock(diagnosticWriteLock);
 	std::string diagnosticPath = GetConfigFolder() + "diagnostic.json";
+	const std::array<double, 9> values = {
+		(double)diagnosticInfo.vrserverPID, diagnosticInfo.eyeTrackingValid ? 1.0 : 0.0,
+		diagnosticInfo.leftAngleX, diagnosticInfo.leftAngleY, diagnosticInfo.rightAngleX, diagnosticInfo.rightAngleY,
+		diagnosticInfo.focalPointX, diagnosticInfo.focalPointY, diagnosticInfo.focalPointZ };
+	// Every write also wakes up all programs that watch this folder. Look for a deleted file now and then.
+	if(diagnosticWritten && values == lastDiagnosticValues && ++diagnosticSkipped < 20){
+		return;
+	}
+	diagnosticSkipped = 0;
+	std::error_code error;
+	if(diagnosticWritten && values == lastDiagnosticValues && std::filesystem::exists(diagnosticPath, error)){
+		return;
+	}
 	std::ofstream diagnosticFile(diagnosticPath);
 	if(!diagnosticFile.is_open()){
 		#ifdef _WIN32
@@ -907,7 +935,7 @@ void ConfigLoader::WriteDiagnosticInfo(){
 		return;
 	}
 	ordered_json data = {
-		{"about", "This file provides diagnostic information from the driver, updated 4 times per second."},
+		{"about", "This file provides diagnostic information from the driver, updated up to 4 times per second."},
 		{"vrserverPID", diagnosticInfo.vrserverPID},
 		{"eyeTracking", {
 			{"valid", diagnosticInfo.eyeTrackingValid},
@@ -928,6 +956,8 @@ void ConfigLoader::WriteDiagnosticInfo(){
 	};
 	diagnosticFile << data.dump(1, '\t');
 	diagnosticFile.close();
+	lastDiagnosticValues = values;
+	diagnosticWritten = true;
 }
 
 void ConfigLoader::WriteDiagnosticInfoThread(){
@@ -986,8 +1016,11 @@ void ConfigLoader::WatcherThread(){
 				ReadInfo();
 				hasReloadedInfo = true;
 			}
+			if(pNotify->NextEntryOffset == 0){
+				break;
+			}
 			pNotify = (FILE_NOTIFY_INFORMATION*)((char*)pNotify + pNotify->NextEntryOffset);
-		}while(pNotify->NextEntryOffset != 0);
+		}while(true);
 		//DriverLog("Waiting for next change...");
 		std::this_thread::sleep_for(std::chrono::milliseconds(40));
 	}
@@ -1022,8 +1055,11 @@ void ConfigLoader::WatcherThreadDistortions(){
 				ParseConfig();
 				break;
 			}
+			if(pNotify->NextEntryOffset == 0){
+				break;
+			}
 			pNotify = (FILE_NOTIFY_INFORMATION*)((char*)pNotify + pNotify->NextEntryOffset);
-		}while(pNotify->NextEntryOffset != 0);
+		}while(true);
 		std::this_thread::sleep_for(std::chrono::milliseconds(40));
 	}
 }
@@ -1232,6 +1268,12 @@ void ConfigLoader::SetConfigOverride(std::string overrideId, std::string jsonOve
 		parsed = new json(json::parse(jsonOverride, nullptr, true, true));
 	}catch(const std::exception& e){
 		DriverLog("Failed to parse config override from %s: %s", overrideId.c_str(), e.what());
+		delete parsed;
+		return;
+	}
+	if(!parsed->is_object()){
+		// anything else throws below, which would end the whole process
+		DriverLog("Ignoring config override from %s because it is not an object", overrideId.c_str());
 		delete parsed;
 		return;
 	}

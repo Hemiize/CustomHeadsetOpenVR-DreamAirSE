@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #include "PimaxCamera.h"
 
 #ifdef PVR_EXISTS
@@ -392,7 +393,10 @@ void PimaxCamera::RunFrame() {
 		const uint32_t frameSize = (cameraResolutionWidth * cameraResolutionHeight * numCameras * 3) / 2;
 		pvrVSTStreamFrame frame = {};
 		shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
-		pvr_getVSTStreamFrame(PimaxCommon::GetPvrSession(), pvrFrameIndex, &frame);
+		if (pvr_getVSTStreamFrame(PimaxCommon::GetPvrSession(), pvrFrameIndex, &frame) != pvr_success || !frame.buffer) {
+			// No image, for example because the connection was lost.
+			return;
+		}
 		pvrFrameIndex = frame.frameIdx + 1;
 
 		switch (pvr_getVSTStreamFormat(PimaxCommon::GetPvrSession())) {

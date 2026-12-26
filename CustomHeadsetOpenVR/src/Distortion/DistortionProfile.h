@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #pragma once
 #include "openvr_driver.h"
 
@@ -21,6 +22,8 @@ struct Point3D{
 // An abstract class that all distortion profiles are derived from
 class DistortionProfile{
 public:
+	// profiles are deleted through this class, which must also release what the derived ones allocated
+	virtual ~DistortionProfile() = default;
 	// the resolution from -1 to 1 in the output coordinates
 	float resolution = 0.f;
 	// total resolution in the horizontal direction

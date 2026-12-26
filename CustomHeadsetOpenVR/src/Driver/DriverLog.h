@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 //============ Copyright (c) Valve Corporation, All rights reserved. ============
 #pragma once
 
@@ -8,6 +9,8 @@
 #endif
 
 extern void DriverLog( const char *pchFormat, ... );
+// stops all logging, for when SteamVR is closing
+extern void CloseDriverLog();
 
 extern void DebugDriverLog( const char *pchFormat, ... );
 

@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #include "PimaxSlam.h"
 
 #ifdef PVR_EXISTS
@@ -6,11 +7,18 @@
 #include "../Helpers/PimaxCamera.h"
 #include "../Helpers/PimaxHandTracking.h"
 #include "../Helpers/MiscHelper.h"
+#include "../Helpers/PoseJumpSmoother.h"
+#include "../Helpers/PoseNudgeSmoother.h"
+#include "../Helpers/PoseReachLimit.h"
+#include "../Helpers/PoseTurnRate.h"
+#include "../Helpers/PoseVelocity.h"
+#include "../Helpers/PoseVelocityOffset.h"
 #include "../Helpers/vr_blockqueue.h"
 
 #include <DirectXMath.h>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include "nlohmann/json.hpp"
 #include <PVR_Math.h>
 #include <shared_mutex>
@@ -18,13 +26,45 @@
 // Matches driver_aapvr.
 static constexpr uint64_t k_UniverseId = 30;
 
+// Copies of the settings for the tracking thread, which must not read the config while it is being reloaded.
+static std::atomic<bool> s_usePimaxVelocity = false;
+static std::atomic<bool> s_smoothControllerJumps = true;
+static std::atomic<bool> s_recenterPlayspace = true;
+
+// Fills in the velocities of a pose. velocityOffset is optional.
+static void SetPoseVelocity(vr::DriverPose_t& pose, const pvrPoseStatef& state, double pvrNow, PoseVelocity& poseVelocity,
+	PoseTurnRate& turnRate, PoseVelocityOffset* velocityOffset = nullptr) {
+	const bool usePimaxVelocity = s_usePimaxVelocity;
+	const float orientation[4] = {
+		state.ThePose.Orientation.x, state.ThePose.Orientation.y, state.ThePose.Orientation.z, state.ThePose.Orientation.w };
+	const float reportedTurn[3] = { state.AngularVelocity.x, state.AngularVelocity.y, state.AngularVelocity.z };
+	turnRate.Update(state.TimeInSeconds, orientation, reportedTurn);
+	for (int i = 0; i < 3; i++) {
+		pose.vecAngularVelocity[i] = usePimaxVelocity ? reportedTurn[i] : turnRate.velocity[i];
+	}
+
+	const float position[3] = { state.ThePose.Position.x, state.ThePose.Position.y, state.ThePose.Position.z };
+	const float reported[3] = { state.LinearVelocity.x, state.LinearVelocity.y, state.LinearVelocity.z };
+	float corrected[3] = { reported[0], reported[1], reported[2] };
+	if (velocityOffset) {
+		velocityOffset->Update(state.TimeInSeconds, position, orientation, turnRate.current, corrected);
+	}
+	// Also follow a position that is only a guess, so that the correction is noticed once it is tracked again.
+	poseVelocity.Update(state.TimeInSeconds, pvrNow, position, corrected);
+	for (int i = 0; i < 3; i++) {
+		pose.vecVelocity[i] = usePimaxVelocity ? reported[i] : poseVelocity.prediction[i];
+	}
+}
+
 // A driver for Pimax Crystal controllers.
 class PimaxCrystalControllerDriver : public vr::ITrackedDeviceServerDriver {
 public:
-	PimaxCrystalControllerDriver(vr::ETrackedControllerRole role) : role(role) {
+	PimaxCrystalControllerDriver(vr::ETrackedControllerRole role) :
+		role(role), poseVelocity(Name(role)), turnRate(Name(role)), jumpSmoother(Name(role)), reachLimit(Name(role)) {
 	}
 
 	vr::EVRInitError Activate(uint32_t unObjectId) override {
+		resendBattery = true;
 		deviceIndex = unObjectId;
 
 		const bool isLeft = role == vr::TrackedControllerRole_LeftHand;
@@ -73,12 +113,14 @@ public:
 				const auto orientation = componentLocal["rotate_xyz"].get<std::vector<float>>();
 				const auto origin = componentLocal["origin"].get<std::vector<float>>();
 
-				poseOffset = XMMatrixRotationRollPitchYaw(
+				XMMATRIX poseOffset = XMMatrixRotationRollPitchYaw(
 					orientation[0] * 3.1415926f / 180,
 					orientation[1] * 3.1415926f / 180,
 					orientation[2] * 3.1415926f / 180);
 				poseOffset.r[3] = XMVectorSet(origin[0], origin[1], origin[2], 1.f);
 				poseOffset = XMMatrixInverse(nullptr, poseOffset);
+				XMVECTOR scale;
+				XMMatrixDecompose(&scale, &modelRotation, &modelPosition, poseOffset);
 			}
 			catch (std::exception& exc) {
 				DriverLog("Error parsing render model %s: %s", renderModel.c_str(), exc.what());
@@ -159,6 +201,8 @@ public:
 		vr::VRInputComponentHandle_t componentHaptics;
 		vr::VRDriverInput()->CreateHapticComponent(container, "/output/haptic", &componentHaptics);
 
+		// The components exist only now. The input thread may already have sent something to the missing ones.
+		resendInputs = true;
 		return vr::VRInitError_None;
 	}
 
@@ -201,58 +245,72 @@ public:
 		}
 	}
 
-	void UpdateInputState(const pvrInputState& inputState) {
-		const auto pvrNow = PimaxCommon::GetPvrTime();
+	// pvrNow must be read together with the state. Afterwards the connection may be gone and the clock with it.
+	void UpdateInputState(const pvrInputState& inputState, double pvrNow) {
 		const auto side = role == vr::TrackedControllerRole_LeftHand ? 0 : 1;
 
 		if (deviceIndex != vr::k_unTrackedDeviceIndexInvalid) {
-			const vr::PropertyContainerHandle_t container =
-				vr::VRProperties()->TrackedDeviceToPropertyContainer(deviceIndex);
-
 			const auto timeOffset = inputState.TimeInSeconds - pvrNow;
 
+			// Most inputs are the same nearly every time, so only pass on changes. Send everything once a second in case
+			// SteamVR missed one.
+			const auto now = std::chrono::steady_clock::now();
+			const bool sendAll = resendInputs.exchange(false) || now >= nextInputRefresh;
+			if (sendAll) {
+				nextInputRefresh = now + std::chrono::seconds(1);
+			}
+			const auto updateScalar = [&](Components component, float value) {
+				if (sendAll || sentInputs[component] != value) {
+					sentInputs[component] = value;
+					vr::VRDriverInput()->UpdateScalarComponent(components[component], value, timeOffset);
+				}
+			};
+			const auto updateBoolean = [&](Components component, bool value) {
+				if (sendAll || sentInputs[component] != (value ? 1.f : 0.f)) {
+					sentInputs[component] = value ? 1.f : 0.f;
+					vr::VRDriverInput()->UpdateBooleanComponent(components[component], value, timeOffset);
+				}
+			};
+
 			// Update the state of each input component.
-			vr::VRDriverInput()->UpdateScalarComponent(
-				components[ComponentTrigger], inputState.Trigger[side], timeOffset);
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentTriggerClick], inputState.HandButtons[side] & pvrButton_Trigger, timeOffset);
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentTriggerTouch], inputState.HandTouches[side] & pvrButton_Trigger, timeOffset);
-			vr::VRDriverInput()->UpdateScalarComponent(
-				components[ComponentGrip], inputState.Grip[side], timeOffset);
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentGripClick], inputState.HandButtons[side] & pvrButton_Grip, timeOffset);
+			updateScalar(ComponentTrigger, inputState.Trigger[side]);
+			updateBoolean(ComponentTriggerClick, inputState.HandButtons[side] & pvrButton_Trigger);
+			updateBoolean(ComponentTriggerTouch, inputState.HandTouches[side] & pvrButton_Trigger);
+			updateScalar(ComponentGrip, inputState.Grip[side]);
+			updateBoolean(ComponentGripClick, inputState.HandButtons[side] & pvrButton_Grip);
 
-			vr::VRDriverInput()->UpdateScalarComponent(
-				components[ComponentThumbstickX], inputState.JoyStick[side].x, timeOffset);
-			vr::VRDriverInput()->UpdateScalarComponent(
-				components[ComponentThumbstickY], inputState.JoyStick[side].y, timeOffset);
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentThumbstickClick], inputState.HandButtons[side] & pvrButton_JoyStick, timeOffset);
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentThumbstickTouch], inputState.HandTouches[side] & pvrButton_JoyStick, timeOffset);
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentThumbrestTouch], inputState.HandTouches[side] & pvrButton_TouchPad, timeOffset);
+			updateScalar(ComponentThumbstickX, inputState.JoyStick[side].x);
+			updateScalar(ComponentThumbstickY, inputState.JoyStick[side].y);
+			updateBoolean(ComponentThumbstickClick, inputState.HandButtons[side] & pvrButton_JoyStick);
+			updateBoolean(ComponentThumbstickTouch, inputState.HandTouches[side] & pvrButton_JoyStick);
+			updateBoolean(ComponentThumbrestTouch, inputState.HandTouches[side] & pvrButton_TouchPad);
 
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentButton1], inputState.HandButtons[side] & pvrButton_B, timeOffset);
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentButton2], inputState.HandButtons[side] & pvrButton_A, timeOffset);
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentButton1Touch], inputState.HandTouches[side] & pvrButton_B, timeOffset);
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentButton2Touch], inputState.HandTouches[side] & pvrButton_A, timeOffset);
-			vr::VRDriverInput()->UpdateBooleanComponent(
-				components[ComponentMenu], inputState.HandButtons[side] & pvrButton_ApplicationMenu, timeOffset);
+			updateBoolean(ComponentButton1, inputState.HandButtons[side] & pvrButton_B);
+			updateBoolean(ComponentButton2, inputState.HandButtons[side] & pvrButton_A);
+			updateBoolean(ComponentButton1Touch, inputState.HandTouches[side] & pvrButton_B);
+			updateBoolean(ComponentButton2Touch, inputState.HandTouches[side] & pvrButton_A);
+			updateBoolean(ComponentMenu, inputState.HandButtons[side] & pvrButton_ApplicationMenu);
+		}
+	}
 
-			// Update the battery level.
+	void UpdateBattery() {
+		if (deviceIndex != vr::k_unTrackedDeviceIndexInvalid) {
+			const auto now = std::chrono::steady_clock::now();
+			const bool resend = resendBattery.exchange(false);
+			if (!resend && now < nextBatteryRead) {
+				return;
+			}
+			nextBatteryRead = now + std::chrono::seconds(2);
+			const vr::PropertyContainerHandle_t container =
+				vr::VRProperties()->TrackedDeviceToPropertyContainer(deviceIndex);
 			shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
 			const int batteryPercentage = pvr_getTrackedDeviceIntProperty(
 				PimaxCommon::GetPvrSession(),
 				role == vr::TrackedControllerRole_LeftHand ? pvrTrackedDevice_LeftController : pvrTrackedDevice_RightController,
 				pvrTrackedDeviceProp_BatteryPercent_int,
 				-1);
-			if (batteryPercentage > 0) {
+			if (batteryPercentage > 0 && (resend || batteryPercentage != sentBattery)) {
+				sentBattery = batteryPercentage;
 				vr::VRProperties()->SetFloatProperty(
 					container, vr::Prop_DeviceBatteryPercentage_Float, batteryPercentage / 100.f);
 				vr::VRProperties()->SetBoolProperty(
@@ -261,17 +319,29 @@ public:
 		}
 	}
 
-	void UpdateTrackingState(const pvrPoseStatef& poseState) {
-		const auto pvrNow = PimaxCommon::GetPvrTime();
-
+	void UpdateTrackingState(const pvrPoseStatef& poseState, const pvrPoseStatef& headState, double pvrNow) {
 		vr::DriverPose_t pose = {};
 		pose.qWorldFromDriverRotation.w = pose.qDriverFromHeadRotation.w = pose.qRotation.w = 1.0;
 		if (deviceIndex != vr::k_unTrackedDeviceIndexInvalid) {
-			isConnected = isConnected || (poseState.StatusFlags & pvrStatus_OrientationTracked);
+			isConnected = isPresent && (isConnected || (poseState.StatusFlags & pvrStatus_OrientationTracked));
 			pose.deviceIsConnected = isConnected;
 			pose.result = vr::TrackingResult_Running_OutOfRange;
 
-			if (isConnected) {
+			// Without a session the state is all zeros. Publishing that as a valid pose puts the controller at the origin.
+			const auto& q = poseState.ThePose.Orientation;
+			// For a device that is off, or without a client, the runtime reports the same fixed pose without flags or time. The
+			// flags alone can't tell, because it also clears them for controllers while another application has the focus.
+			const bool isPlaceholder = poseState.StatusFlags == 0 && poseState.TimeInSeconds == 0;
+			const bool hasPose = !isPlaceholder && q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w > 0.5f;
+			if (!hasPose) {
+				poseVelocity.Reset();
+				turnRate.Reset();
+				jumpSmoother.Reset();
+				nudgeSmoother.Reset();
+				reachLimit.Reset();
+			}
+
+			if (isConnected && hasPose) {
 				pose.vecPosition[0] = poseState.ThePose.Position.x;
 				pose.vecPosition[1] = poseState.ThePose.Position.y;
 				pose.vecPosition[2] = poseState.ThePose.Position.z;
@@ -280,23 +350,36 @@ public:
 				pose.qRotation.z = poseState.ThePose.Orientation.z;
 				pose.qRotation.w = poseState.ThePose.Orientation.w;
 
-				pose.vecVelocity[0] = poseState.LinearVelocity.x;
-				pose.vecVelocity[1] = poseState.LinearVelocity.y;
-				pose.vecVelocity[2] = poseState.LinearVelocity.z;
-				pose.vecAngularVelocity[0] = poseState.AngularVelocity.x;
-				pose.vecAngularVelocity[1] = poseState.AngularVelocity.y;
-				pose.vecAngularVelocity[2] = poseState.AngularVelocity.z;
+				SetPoseVelocity(pose, poseState, pvrNow, poseVelocity, turnRate);
+
+				if (s_smoothControllerJumps) {
+					DirectX::XMVECTOR smoothPosition = DirectX::XMVectorSet(
+						poseState.ThePose.Position.x, poseState.ThePose.Position.y, poseState.ThePose.Position.z, 0);
+					DirectX::XMVECTOR smoothRotation = DirectX::XMVectorSet(q.x, q.y, q.z, q.w);
+					jumpSmoother.Update(pvrNow, poseState.TimeInSeconds, smoothPosition, smoothRotation, poseVelocity.jump);
+					SmoothNudges(pose, poseState, pvrNow, smoothPosition, smoothRotation);
+					pose.vecPosition[0] = DirectX::XMVectorGetX(smoothPosition);
+					pose.vecPosition[1] = DirectX::XMVectorGetY(smoothPosition);
+					pose.vecPosition[2] = DirectX::XMVectorGetZ(smoothPosition);
+					pose.qRotation.x = DirectX::XMVectorGetX(smoothRotation);
+					pose.qRotation.y = DirectX::XMVectorGetY(smoothRotation);
+					pose.qRotation.z = DirectX::XMVectorGetZ(smoothRotation);
+					pose.qRotation.w = DirectX::XMVectorGetW(smoothRotation);
+					LimitReach(pose, poseState, headState, pvrNow);
+				} else {
+					jumpSmoother.Reset();
+					nudgeSmoother.Reset();
+					reachLimit.Reset();
+				}
 
 				// Add the offset to align with the controller model.
-				DirectX::XMVECTOR position, orientation, scale;
-				DirectX::XMMatrixDecompose(&scale, &orientation, &position, poseOffset);
-				pose.vecDriverFromHeadTranslation[0] = DirectX::XMVectorGetX(position);
-				pose.vecDriverFromHeadTranslation[1] = DirectX::XMVectorGetY(position);
-				pose.vecDriverFromHeadTranslation[2] = DirectX::XMVectorGetZ(position);
-				pose.qDriverFromHeadRotation.x = DirectX::XMVectorGetX(orientation);
-				pose.qDriverFromHeadRotation.y = DirectX::XMVectorGetY(orientation);
-				pose.qDriverFromHeadRotation.z = DirectX::XMVectorGetZ(orientation);
-				pose.qDriverFromHeadRotation.w = DirectX::XMVectorGetW(orientation);
+				pose.vecDriverFromHeadTranslation[0] = DirectX::XMVectorGetX(modelPosition);
+				pose.vecDriverFromHeadTranslation[1] = DirectX::XMVectorGetY(modelPosition);
+				pose.vecDriverFromHeadTranslation[2] = DirectX::XMVectorGetZ(modelPosition);
+				pose.qDriverFromHeadRotation.x = DirectX::XMVectorGetX(modelRotation);
+				pose.qDriverFromHeadRotation.y = DirectX::XMVectorGetY(modelRotation);
+				pose.qDriverFromHeadRotation.z = DirectX::XMVectorGetZ(modelRotation);
+				pose.qDriverFromHeadRotation.w = DirectX::XMVectorGetW(modelRotation);
 
 				pose.poseTimeOffset = poseState.TimeInSeconds - pvrNow;
 
@@ -310,12 +393,89 @@ public:
 	void Disconnect() {
 		vr::DriverPose_t pose = {};
 		pose.qWorldFromDriverRotation.w = pose.qDriverFromHeadRotation.w = pose.qRotation.w = 1.0;
-		isConnected = false;
+		isConnected = isPresent = false;
+		poseVelocity.Reset();
+		turnRate.Reset();
+		jumpSmoother.Reset();
+		nudgeSmoother.Reset();
+		reachLimit.Reset();
 		pose.result = vr::TrackingResult_Running_OutOfRange;
 		vr::VRServerDriverHost()->TrackedDevicePoseUpdated(deviceIndex, pose, sizeof(pose));
 	}
 
+	// The runtime can keep reporting the last pose of a controller that is switched off, so the pose alone can't tell.
+	void SetPresent() {
+		isPresent = true;
+	}
+
 private:
+	// Call after the velocities and the jumps have been updated for the same state.
+	void SmoothNudges(vr::DriverPose_t& pose, const pvrPoseStatef& state, double pvrNow, DirectX::XMVECTOR& position,
+		DirectX::XMVECTOR& rotation) {
+		using namespace DirectX;
+		PoseNudgeSmoother::Input input = {};
+		input.time = state.TimeInSeconds;
+		const float tracked[3] = { state.ThePose.Position.x, state.ThePose.Position.y, state.ThePose.Position.z };
+		const float reported[3] = { state.LinearVelocity.x, state.LinearVelocity.y, state.LinearVelocity.z };
+		XMFLOAT4 orientation;
+		XMStoreFloat4(&orientation, XMQuaternionNormalize(XMVectorSet(state.ThePose.Orientation.x, state.ThePose.Orientation.y,
+			state.ThePose.Orientation.z, state.ThePose.Orientation.w)));
+		input.orientation[0] = orientation.x;
+		input.orientation[1] = orientation.y;
+		input.orientation[2] = orientation.z;
+		input.orientation[3] = orientation.w;
+		for (int i = 0; i < 3; i++) {
+			input.position[i] = tracked[i];
+			input.velocity[i] = reported[i];
+			input.turnRate[i] = turnRate.current[i];
+			input.jump[i] = poseVelocity.jump[i];
+		}
+		const pvrVector3f& turning = state.AngularVelocity;
+		input.turnSpeed = std::sqrt(turning.x * turning.x + turning.y * turning.y + turning.z * turning.z);
+		input.velocityTrust = poseVelocity.ReportsVelocity() ? 1 : 0;
+		input.turnRateTrust = turnRate.sensorShare;
+		input.rotationJumped = jumpSmoother.rotationJumped;
+		nudgeSmoother.Update(pvrNow, input);
+		if (!loggedDelay && nudgeSmoother.KnowsDelay()) {
+			loggedDelay = true;
+			DriverLog("The velocities of %s are %.1f ms older than its pose", Name(role), nudgeSmoother.Delay() * 1000);
+		}
+
+		const double(&offset)[3] = nudgeSmoother.PositionOffset();
+		const double(&turn)[3] = nudgeSmoother.RotationOffset();
+		position = XMVectorAdd(position, XMVectorSet((float)offset[0], (float)offset[1], (float)offset[2], 0));
+		const XMVECTOR turnVector = XMVectorSet((float)turn[0], (float)turn[1], (float)turn[2], 0);
+		const float angle = XMVectorGetX(XMVector3Length(turnVector));
+		if (angle > 1e-6f) {
+			rotation = XMQuaternionNormalize(XMQuaternionMultiply(rotation, XMQuaternionRotationAxis(turnVector, angle)));
+		}
+		if (!s_usePimaxVelocity) {
+			for (int i = 0; i < 3; i++) {
+				pose.vecVelocity[i] = poseVelocity.ReportsVelocity() ? nudgeSmoother.velocity[i] : pose.vecVelocity[i];
+				pose.vecAngularVelocity[i] = nudgeSmoother.turnRate[i];
+			}
+		}
+	}
+
+	void LimitReach(vr::DriverPose_t& pose, const pvrPoseStatef& state, const pvrPoseStatef& headState, double pvrNow) {
+		// Without the place of the head there is no telling what is out of reach.
+		if (!(headState.StatusFlags & pvrStatus_PositionTracked)) {
+			reachLimit.Reset();
+			return;
+		}
+		const pvrVector3f &from = headState.ThePose.Position, &to = state.ThePose.Position, &reported = state.LinearVelocity;
+		double moving[3] = { reported.x, reported.y, reported.z };
+		if (!poseVelocity.ReportsVelocity()) {
+			std::copy_n(poseVelocity.prediction, 3, moving);
+		}
+		reachLimit.Update(pvrNow, { from.x, from.y, from.z }, { to.x, to.y, to.z }, moving,
+			pose.vecPosition, pose.vecVelocity);
+	}
+
+	static const char* Name(vr::ETrackedControllerRole role) {
+		return role == vr::TrackedControllerRole_LeftHand ? "the left controller" : "the right controller";
+	}
+
 	enum Components {
 		ComponentTrigger,
 		ComponentTriggerClick,
@@ -340,8 +500,24 @@ private:
 	vr::TrackedDeviceIndex_t deviceIndex = vr::k_unTrackedDeviceIndexInvalid;
 	vr::VRInputComponentHandle_t components[ComponentCount] = {};
 	bool isConnected = false;
+	bool isPresent = false;
+	PoseVelocity poseVelocity;
+	PoseTurnRate turnRate;
+	PoseJumpSmoother jumpSmoother;
+	PoseNudgeSmoother nudgeSmoother;
+	PoseReachLimit reachLimit;
+	bool loggedDelay = false;
 
-	DirectX::XMMATRIX poseOffset = DirectX::XMMatrixIdentity();
+	std::atomic<bool> resendInputs = true;
+	std::atomic<bool> resendBattery = true;
+	float sentInputs[ComponentCount] = {};
+	std::chrono::steady_clock::time_point nextInputRefresh = {};
+	std::chrono::steady_clock::time_point nextBatteryRead = {};
+	int sentBattery = -1;
+
+	// from the pose that Pimax reports to the origin of the controller model
+	DirectX::XMVECTOR modelPosition = DirectX::XMVectorZero();
+	DirectX::XMVECTOR modelRotation = DirectX::XMQuaternionIdentity();
 };
 
 
@@ -424,7 +600,11 @@ void PimaxSlamDriver::RunFrame() {
 		// don't do anything if not the active device
 		return;
 	}
-	shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
+	s_usePimaxVelocity = GetHeadsetConfig().usePimaxVelocity;
+	s_smoothControllerJumps = GetHeadsetConfig().smoothControllerJumps;
+	s_recenterPlayspace = GetHeadsetConfig().recenterPimaxPlayspace;
+
+	std::optional<shared_lock_guard<std::shared_mutex>> lock(std::in_place, PimaxCommon::pvrLock);
 	
 	if (driverConfig.hasBeenUpdated) {
 		// We need to set this config value before UpdateSettings() runs.
@@ -443,22 +623,30 @@ void PimaxSlamDriver::RunFrame() {
 	BaseHeadsetShim::RunFrame();
 
 	// Make sure to run BaseHeadsetShim::RunFrame() for housekeeping before checking for lost connection.
-	if (CheckPvrDeviceLost()) {
+	const bool deviceLost = CheckPvrDeviceLost();
+	const bool useEyeTracking = !deviceLost && HasEyeTracking() && GetConfig().enableEyeTracking;
+
+	// The tracking threads need pvrLock to finish. Waiting for them while holding it hangs SteamVR if the PVR thread is
+	// waiting to reconnect at that moment.
+	lock.reset();
+	if (deviceLost) {
 		StopPvrTracking();
+	}
+	if (!useEyeTracking) {
 		StopEyeTracking();
+	}
+	if (deviceLost) {
 		return;
 	}
+	lock.emplace(PimaxCommon::pvrLock);
 
 	StartPvrTracking();
 
 	
 
 	// Update eye tracking.
-	if (HasEyeTracking() && GetConfig().enableEyeTracking) {
+	if (useEyeTracking) {
 		StartEyeTracking();
-	}
-	else {
-		StopEyeTracking();
 	}
 	eyeTrackingOutput.ipd = (float)(GetConfig().ipd + GetConfig().ipdOffset);
 	eyeTrackingOutput.RunFrame();
@@ -471,13 +659,20 @@ void PimaxSlamDriver::RunFrame() {
 }
 
 void PimaxSlamDriver::RunPvrBackground() {
-	pvr_setIntConfig(GetPvrSession(), "view_rotation_fix", GetConfig().parallelProjection);
-	
-	// Update controller state and buttons.
-	pvrInputState inputState = {};
-	pvr_getInputState(GetPvrSession(), &inputState);
+	const auto now = std::chrono::steady_clock::now();
+	// RunFrame() already sets this when the settings change. This is for a runtime that has restarted.
+	if (now >= nextConfigWrite) {
+		nextConfigWrite = now + std::chrono::seconds(1);
+		pvr_setIntConfig(GetPvrSession(), "view_rotation_fix", GetConfig().parallelProjection);
+	}
 
-	for (uint32_t side = 0; side < 2; side++) {
+	// Always check when the connection is about to be closed. There is no other chance to disconnect the controllers.
+	const pvrHmdStatus* status = GetLatestHmdStatus();
+	const bool checkControllers = now >= nextControllerCheck || !status || status->ShouldQuit;
+	if (checkControllers) {
+		nextControllerCheck = now + std::chrono::milliseconds(100);
+	}
+	for (uint32_t side = 0; checkControllers && side < 2; side++) {
 		// Detect controllers.
 		const auto controllerType = pvr_getTrackedDeviceStringPropertyHelper(
 			GetPvrSession(),
@@ -499,6 +694,9 @@ void PimaxSlamDriver::RunPvrBackground() {
 							side == 0 ? "PIMAXLEFT" : "PIMAXRIGHT", vr::TrackedDeviceClass_Controller, s_controllerDriver[side].get());
 					}
 				}
+				if (s_controllerDriver[side]) {
+					s_controllerDriver[side]->SetPresent();
+				}
 			}
 			else if (s_controllerDriver[side]) {
 				s_controllerDriver[side]->Disconnect();
@@ -506,29 +704,39 @@ void PimaxSlamDriver::RunPvrBackground() {
 		}
 
 		if (s_controllerDriver[side]) {
-			s_controllerDriver[side]->UpdateInputState(inputState);
+			s_controllerDriver[side]->UpdateBattery();
 		}
 	}
 	
 	// Update the hand tracking state.
 	pimaxHandTracking.RunBackground();
 
+	// The components below belong to the headset and are gone once SteamVR has deactivated it.
+	if(!isActive){
+		return;
+	}
+
 	// Update proximity sensor.
-	pvrHmdStatus hmdStatus = {};
 	if(GetConfig().proximitySensorType == Config::ProximitySensorType::ProximitySensorTypeHardware){
-		pvrHmdStatus hmdStatus = {};
-		pvr_getHmdStatus(GetPvrSession(), &hmdStatus);
-		if(inputComponents[ComponentProximity]){
-			SetProximity(hmdStatus.HmdMounted);
+		const pvrHmdStatus* hmdStatus = GetLatestHmdStatus();
+		// Don't report the headset as taken off just because the connection was lost.
+		if(hmdStatus && inputComponents[ComponentProximity]){
+			SetProximity(hmdStatus->HmdMounted);
 		}
 	}
 	// Update the buttons state.
 	bool systemClick = false, doubleTap = false;
 	GetHmdButtonsState(systemClick, doubleTap);
-	if(inputComponents[ComponentSystemClick]){
+	const bool refreshButtons = now >= nextButtonRefresh;
+	if(refreshButtons){
+		nextButtonRefresh = now + std::chrono::seconds(1);
+	}
+	if(inputComponents[ComponentSystemClick] && (refreshButtons || systemClick != sentSystemClick)){
+		sentSystemClick = systemClick;
 		vr::VRDriverInput()->UpdateBooleanComponent(inputComponents[ComponentSystemClick], systemClick, 0);
 	}
-	if(inputComponents[ComponentTap]){
+	if(inputComponents[ComponentTap] && (refreshButtons || doubleTap != sentDoubleTap)){
+		sentDoubleTap = doubleTap;
 		vr::VRDriverInput()->UpdateBooleanComponent(inputComponents[ComponentTap], doubleTap, 0);
 	}
 	
@@ -568,6 +776,7 @@ void PimaxSlamDriver::StartPvrTracking() {
 	if (GetPvrSession() && !pvrTrackingRunning.exchange(true) ) {
 		DriverLog("Starting PVR tracking thread");
 		pvrTrackingThread = std::thread(&PimaxSlamDriver::PvrTrackingThread, this);
+		pvrInputThread = std::thread(&PimaxSlamDriver::PvrInputThread, this);
 	}
 }
 
@@ -576,7 +785,56 @@ void PimaxSlamDriver::StopPvrTracking() {
 		DriverLog("Stopping PVR tracking thread");
 		pvrTrackingThread.join();
 		pvrTrackingThread = {};
+		pvrInputThread.join();
+		pvrInputThread = {};
 	}
+}
+
+// Reads the controller buttons. This has its own thread so it neither waits for the slow PVR thread nor delays tracking.
+void PimaxSlamDriver::PvrInputThread() {
+	const HANDLE timer = CreateWaitableTimer(nullptr, false, nullptr);
+	const LARGE_INTEGER noDelay = {};
+	const LONG periodMs = 5;
+	SetWaitableTimer(timer, &noDelay, periodMs, nullptr, nullptr, true);
+
+	while (true) {
+		WaitForSingleObject(timer, 100);
+		if (!pvrTrackingRunning) {
+			break;
+		}
+
+		pvrInputState inputState = {};
+		double pvrNow = 0;
+		{
+			shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
+			if (!GetPvrSession() || pvr_getInputState(GetPvrSession(), &inputState) != pvr_success) {
+				// Release the buttons instead of leaving them stuck.
+				inputState = {};
+				inputState.TimeInSeconds = GetPvrTime();
+			}
+			pvrNow = GetPvrTime();
+		}
+
+		std::shared_lock lock(s_controllerDriverMutex);
+		for (uint32_t side = 0; side < 2; side++) {
+			if (s_controllerDriver[side]) {
+				s_controllerDriver[side]->UpdateInputState(inputState, pvrNow);
+			}
+		}
+	}
+
+	// Release everything. Otherwise whatever was pressed when the connection was lost stays pressed until it is back.
+	{
+		const pvrInputState released = {};
+		std::shared_lock lock(s_controllerDriverMutex);
+		for (uint32_t side = 0; side < 2; side++) {
+			if (s_controllerDriver[side]) {
+				s_controllerDriver[side]->UpdateInputState(released, 0);
+			}
+		}
+	}
+
+	CloseHandle(timer);
 }
 
 void PimaxSlamDriver::PvrTrackingThread() {
@@ -590,6 +848,9 @@ void PimaxSlamDriver::PvrTrackingThread() {
 	
 	bool hasRecentered = false;
 	double trackingSinceTime = 0;
+	PoseVelocity poseVelocity("the headset", PoseVelocity::head);
+	PoseTurnRate turnRate("the headset");
+	PoseVelocityOffset velocityOffset;
 
 	while (true) {
 		WaitForSingleObject(timer, 100);
@@ -600,9 +861,11 @@ void PimaxSlamDriver::PvrTrackingThread() {
 		const auto pvrNow = GetPvrTime();
 
 		pvrTrackingState trackingState = {};
+		double pvrAfter = 0;
 		{
 			shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
 			pvr_getTrackingState(GetPvrSession(), pvrNow, &trackingState);
+			pvrAfter = GetPvrTime();
 		}
 		
 		if((trackingState.HeadPose.StatusFlags & 2) == 0 || trackingSinceTime == 0){
@@ -611,9 +874,10 @@ void PimaxSlamDriver::PvrTrackingThread() {
 		}
 		
 		// Recenter after fully tracking for two seconds
-		if(!hasRecentered && GetHeadsetConfig().recenterPimaxPlayspace && pvrNow - trackingSinceTime > 2){
+		if(!hasRecentered && s_recenterPlayspace && pvrNow - trackingSinceTime > 2){
 			// Doing an auto-recenter is not ideal, but it's better than PVR spawning us in the middle of nowhere.
 			// Players tend to start from a similar location at every boot.
+			shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
 			pvr_setTrackingOriginType(GetPvrSession(), pvrTrackingOrigin_FloorLevel);
 			pvr_recenterTrackingOrigin(GetPvrSession());
 			DriverLog("Recentered PVR tracking");
@@ -635,13 +899,7 @@ void PimaxSlamDriver::PvrTrackingThread() {
 				pose.qRotation.z = trackingState.HeadPose.ThePose.Orientation.z;
 				pose.qRotation.w = trackingState.HeadPose.ThePose.Orientation.w;
 
-				pose.vecVelocity[0] = trackingState.HeadPose.LinearVelocity.x;
-				pose.vecVelocity[1] = trackingState.HeadPose.LinearVelocity.y;
-				pose.vecVelocity[2] = trackingState.HeadPose.LinearVelocity.z;
-
-				pose.vecAngularVelocity[0] = trackingState.HeadPose.AngularVelocity.x;
-				pose.vecAngularVelocity[1] = trackingState.HeadPose.AngularVelocity.y;
-				pose.vecAngularVelocity[2] = trackingState.HeadPose.AngularVelocity.z;
+				SetPoseVelocity(pose, trackingState.HeadPose, pvrNow, poseVelocity, turnRate, &velocityOffset);
 
 				pose.poseTimeOffset = trackingState.HeadPose.TimeInSeconds - pvrNow;
 
@@ -656,13 +914,30 @@ void PimaxSlamDriver::PvrTrackingThread() {
 
 			for (uint32_t side = 0; side < 2; side++) {
 				if (s_controllerDriver[side]) {
-					s_controllerDriver[side]->UpdateTrackingState(trackingState.HandPoses[side]);
+					s_controllerDriver[side]->UpdateTrackingState(trackingState.HandPoses[side], trackingState.HeadPose, pvrAfter);
 				}
 			}
 		}
 
 		// Update the hand tracking state.
 		pimaxHandTracking.RunFrame();
+	}
+
+	// Report that tracking is lost. If the last pose was a valid one, SteamVR keeps showing it until the connection is back.
+	{
+		vr::DriverPose_t pose = {};
+		pose.qWorldFromDriverRotation.w = pose.qDriverFromHeadRotation.w = pose.qRotation.w = 1.0;
+		pose.deviceIsConnected = true;
+		pose.result = vr::TrackingResult_Running_OutOfRange;
+		vr::VRServerDriverHost()->TrackedDevicePoseUpdated(deviceIndex, pose, sizeof(pose));
+
+		const pvrPoseStatef lost = {};
+		std::shared_lock lock(s_controllerDriverMutex);
+		for (uint32_t side = 0; side < 2; side++) {
+			if (s_controllerDriver[side]) {
+				s_controllerDriver[side]->UpdateTrackingState(lost, lost, 0);
+			}
+		}
 	}
 
 	CloseHandle(timer);

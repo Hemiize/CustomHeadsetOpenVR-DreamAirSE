@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Modified by hemiize, December 2026. What changed and why is in README.md. -->
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -37,6 +38,13 @@
     <ClInclude Include="src\Headsets\PimaxSlam.h" />
     <ClInclude Include="src\Helpers\PimaxCommon.h" />
     <ClInclude Include="src\Helpers\PimaxHandTracking.h" />
+    <ClInclude Include="src\Helpers\PoseJumpSmoother.h" />
+    <ClInclude Include="src\Helpers\PoseAcceleration.h" />
+    <ClInclude Include="src\Helpers\PoseNudgeSmoother.h" />
+    <ClInclude Include="src\Helpers\PoseReachLimit.h" />
+    <ClInclude Include="src\Helpers\PoseTurnRate.h" />
+    <ClInclude Include="src\Helpers\PoseVelocity.h" />
+    <ClInclude Include="src\Helpers\PoseVelocityOffset.h" />
     <ClInclude Include="src\Helpers\PimaxCamera.h" />
     <ClInclude Include="src\HiddenArea\HiddenArea.h" />
     <ClInclude Include="src\Helpers\AAPVRBlocker.h" />

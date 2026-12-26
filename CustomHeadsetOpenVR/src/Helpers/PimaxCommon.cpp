@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #include "PimaxCommon.h"
 
 #ifdef PVR_EXISTS
@@ -207,7 +208,7 @@ public:
 	
 	void InfoThread(){
 		while(running && device){
-			int ret;
+			int ret = 0;
 			std::vector<uint8_t> infoData(64);
 			{
 				std::lock_guard<std::mutex> lock(hidLock);
@@ -400,6 +401,13 @@ std::atomic<bool> pvrThreadRunning;
 static std::set<PimaxCommon*> sPimaxCommonInstances;
 static std::mutex sPimaxCommonInstanceMutex;
 
+// Protects creating the session. The PVR thread and SteamVR's main thread both get there while starting.
+// When both are needed, pvrLock comes first.
+static std::mutex s_createLock;
+
+// Since when a connected headset has not reported its display information yet.
+static std::atomic<int64_t> s_waitingSince = 0;
+
 static bool EnsurePvrSession(bool forceTryConnect = false) {
 	// One-time check: PVR can only be initialized if Pimax Play or Pimax Evo is installed.
 	static std::atomic<bool> s_pvrRuntimeChecked = false;
@@ -433,15 +441,22 @@ static bool EnsurePvrSession(bool forceTryConnect = false) {
 		std::thread pvrThread = std::thread(PvrThread);
 		pvrThread.detach();
 	}
-	if (!s_pvr) {
-		if (pvr_initialise(&s_pvr) != pvr_success) {
-			return false;
+	{
+		std::lock_guard<std::mutex> lock(s_createLock);
+		if (!s_pvr) {
+			if (pvr_initialise(&s_pvr) != pvr_success) {
+				return false;
+			}
 		}
-	}
-	if (!s_pvrSession) {
-		s_info.pvrConnected = false;
-		if (pvr_createSession(s_pvr, &s_pvrSession) != pvr_success) {
-			return false;
+		if (!s_pvrSession) {
+			s_info.pvrConnected = false;
+			// pvr_createSession() fills in the pointer before the session is usable, so don't let it write to the shared one.
+			// Other threads would call the runtime with an uninitialized handle while this waits for the connection.
+			pvrSessionHandle newSession = {};
+			if (pvr_createSession(s_pvr, &newSession) != pvr_success) {
+				return false;
+			}
+			s_pvrSession = newSession;
 		}
 	}
 	
@@ -466,6 +481,22 @@ static bool EnsurePvrSession(bool forceTryConnect = false) {
 		const std::string_view productName = info.ProductName;
 		pvrDisplayInfo displayInfo = {};
 		pvr_getEyeDisplayInfo(s_pvrSession, pvrEye_Left, &displayInfo);
+
+		// While Pimax is starting it already names the headset, but reports no display, IPD or eye rotation yet, and closes
+		// the session a moment later. Wait for the real values, but not forever in case a headset never reports them.
+		if (!displayInfo.width || !displayInfo.height) {
+			const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+			int64_t notWaiting = 0;
+			if (s_waitingSince.compare_exchange_strong(notWaiting, now)) {
+				DriverLog("Pimax has not finished starting, waiting for the display information");
+			}
+			const int64_t since = s_waitingSince;
+			if (!since || now - since < 10000) {
+				return false;
+			}
+		} else {
+			s_waitingSince = 0;
+		}
 		s_info.headsetType = TypeFromProduct(info.ProductId, productName, info.SerialNumber);
 		if(s_info.headsetType == Config::HeadsetType::CrystalSuper50PPD){
 			char codename[256] = {};
@@ -537,9 +568,28 @@ static bool EnsurePvrSession(bool forceTryConnect = false) {
 	return true;
 }
 
+static std::atomic<bool> s_stopPvrThread = false;
+static std::atomic<bool> s_pvrThreadActive = false;
+
+// Waits, but not longer than until the thread is told to stop.
+static void PvrThreadSleepMs(int ms){
+	for(; ms > 0 && !s_stopPvrThread; ms -= 20){
+		SleepMs(20);
+	}
+}
+
+static pvrHmdStatus s_latestHmdStatus = {};
+static bool s_hasLatestHmdStatus = false;
+
+const pvrHmdStatus* PimaxCommon::GetLatestHmdStatus() {
+	return s_hasLatestHmdStatus ? &s_latestHmdStatus : nullptr;
+}
+
 void PvrThread(){
+	s_pvrThreadActive = true;
+	std::chrono::steady_clock::time_point nextIpdRead = {};
 	bool wasEverSuccessful = false;
-	while(true){
+	while(!s_stopPvrThread){
 		EnsurePvrSession(true);
 		
 		if(s_pvrSession){
@@ -549,15 +599,22 @@ void PvrThread(){
 				shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
 				result = pvr_getHmdStatus(s_pvrSession, &hmdStatus);
 			}
+			s_latestHmdStatus = hmdStatus;
+			s_hasLatestHmdStatus = result == pvr_success;
 			
 			pvrButtonState = pvr_getIntConfig(s_pvrSession, "hmd_buttons", 0);
 			
-			pvrEyeRenderInfo eyeInfo[pvrEye_Count] = {};
-			pvr_getEyeRenderInfo(s_pvrSession, pvrEye_Left, &eyeInfo[pvrEye_Left]);
-			pvr_getEyeRenderInfo(s_pvrSession, pvrEye_Right, &eyeInfo[pvrEye_Right]);
-			float ipd = PVR::Vector3f(eyeInfo[pvrEye_Left].HmdToEyePose.Position).Distance(eyeInfo[pvrEye_Right].HmdToEyePose.Position) * 1000;
-			if(ipd > 0){
-				s_info.ipd = ipd;
+			// Each of these is a round trip to Pimax's service. The IPD only changes when somebody turns the wheel.
+			const auto now = std::chrono::steady_clock::now();
+			if(now >= nextIpdRead){
+				nextIpdRead = now + std::chrono::milliseconds(200);
+				pvrEyeRenderInfo eyeInfo[pvrEye_Count] = {};
+				pvr_getEyeRenderInfo(s_pvrSession, pvrEye_Left, &eyeInfo[pvrEye_Left]);
+				pvr_getEyeRenderInfo(s_pvrSession, pvrEye_Right, &eyeInfo[pvrEye_Right]);
+				float ipd = PVR::Vector3f(eyeInfo[pvrEye_Left].HmdToEyePose.Position).Distance(eyeInfo[pvrEye_Right].HmdToEyePose.Position) * 1000;
+				if(ipd > 0){
+					s_info.ipd = ipd;
+				}
 			}
 
 			// Call RunPvrBackground on all registered instances
@@ -573,6 +630,7 @@ void PvrThread(){
 					DriverLog("Detected loss of connection to the headset");
 				}
 				std::lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
+				std::lock_guard<std::mutex> creating(s_createLock);
 				if (wasEverSuccessful) {
 					DriverLog("Destroying PVR session");
 				}
@@ -581,14 +639,15 @@ void PvrThread(){
 				s_info.pvrConnected = false;
 				s_pvrSession = {};
 				s_pvr = {};
+				s_waitingSince = 0;
 				wasEverSuccessful = false;
 			} else {
 				wasEverSuccessful = true;
 			}
 
-			SleepMs(20);
+			PvrThreadSleepMs(20);
 		}else{
-			SleepMs(3000);
+			PvrThreadSleepMs(3000);
 		}
 		// bool anyHeadsetConnected = vr::VRProperties()->TrackedDeviceToPropertyContainer(0) != 0;
 		if(!s_info.connected && CustomHeadsetDeviceProvider::hasHeadsetConnected){
@@ -597,14 +656,33 @@ void PvrThread(){
 			break;
 		}
 	}
+	s_pvrThreadActive = false;
 }
 #endif // PVR_EXISTS
 
-PimaxInfo PimaxCommon::GetInfo() {
+void PimaxCommon::StopPvrThread() {
+#ifdef PVR_EXISTS
+	s_stopPvrThread = true;
+	// Pimax's runtime can block for long, which must not keep SteamVR from closing.
+	for (int i = 0; i < 400 && s_pvrThreadActive; i++) {
+		SleepMs(5);
+	}
+	if (s_pvrThreadActive) {
+		DriverLog("The PVR thread is still busy while SteamVR is closing");
+	}
+#endif
+}
+
+// Like GetInfo(), but without a copy. The settings are looked up many times per frame.
+static const PimaxInfo& CurrentInfo() {
 #ifdef PVR_EXISTS
 	EnsurePvrSession();
 #endif
 	return s_info;
+}
+
+PimaxInfo PimaxCommon::GetInfo() {
+	return CurrentInfo();
 }
 
 bool PimaxCommon::TryDirectConnection() {
@@ -642,31 +720,33 @@ pvrSessionHandle PimaxCommon::GetPvrSession(bool forceTryConnect) {
 }
 
 double PimaxCommon::GetPvrTime() {
+	// The PVR thread unloads the runtime while reconnecting.
+	shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
 	return pvr_getTimeSeconds(s_pvr);
 }
 #endif
 
 Config::BaseHeadsetConfig& PimaxCommon::PatchConfig(Config::BaseHeadsetConfig& config) {
 	if (config.resolutionX == 0 || config.resolutionY == 0) {
-		config.resolutionX = GetInfo().resolutionX;
-		config.resolutionY = GetInfo().resolutionY;
+		config.resolutionX = CurrentInfo().resolutionX;
+		config.resolutionY = CurrentInfo().resolutionY;
 	}
 	if (config.hardwareIpd) {
-		config.ipd = GetInfo().ipd;
+		config.ipd = CurrentInfo().ipd;
 	}
 	if (config.autoEyeRotation) {
 		if (config.distortionProfile == "Pimax Builtin" && config.parallelProjection) {
 			config.eyeRotation = 0;
 		}
 		else {
-			config.eyeRotation = GetInfo().cantingAngle;
+			config.eyeRotation = CurrentInfo().cantingAngle;
 		}
 	}
 	return config;
 }
 
 Config::PimaxHeadsetConfig& PimaxCommon::GetHeadsetConfig(){
-	Config::PimaxHeadsetConfig* config = dynamic_cast<Config::PimaxHeadsetConfig*>(driverConfig.ConfigFromHeadsetType(GetInfo().headsetType));
+	Config::PimaxHeadsetConfig* config = dynamic_cast<Config::PimaxHeadsetConfig*>(driverConfig.ConfigFromHeadsetType(CurrentInfo().headsetType));
 	if(!config){
 		// fallback to the Dream Air to avoid null pointer
 		config = &driverConfig.dreamAir;
@@ -676,7 +756,7 @@ Config::PimaxHeadsetConfig& PimaxCommon::GetHeadsetConfig(){
 }
 
 Config::PimaxHeadsetConfig& PimaxCommon::GetHeadsetConfigOld(){
-	Config::PimaxHeadsetConfig* config = dynamic_cast<Config::PimaxHeadsetConfig*>(driverConfigOld.ConfigFromHeadsetType(GetInfo().headsetType));
+	Config::PimaxHeadsetConfig* config = dynamic_cast<Config::PimaxHeadsetConfig*>(driverConfigOld.ConfigFromHeadsetType(CurrentInfo().headsetType));
 	if(!config){
 		// fallback to the Dream Air to avoid null pointer
 		config = &driverConfigOld.dreamAir;
@@ -686,7 +766,7 @@ Config::PimaxHeadsetConfig& PimaxCommon::GetHeadsetConfigOld(){
 }
 
 Config::PimaxHeadsetConfig& PimaxCommon::GetHeadsetConfigDefault(){
-	Config::PimaxHeadsetConfig* config = dynamic_cast<Config::PimaxHeadsetConfig*>(defaultDriverConfig.ConfigFromHeadsetType(GetInfo().headsetType));
+	Config::PimaxHeadsetConfig* config = dynamic_cast<Config::PimaxHeadsetConfig*>(defaultDriverConfig.ConfigFromHeadsetType(CurrentInfo().headsetType));
 	if(!config){
 		// fallback to the Dream Air to avoid null pointer
 		config = &defaultDriverConfig.dreamAir;
@@ -758,6 +838,11 @@ void PimaxCommon::SetVisibilityMeshes() {
 }
 
 void PimaxCommon::PollMagicAttach() {
+	const auto now = std::chrono::steady_clock::now();
+	if (now < nextMagicPoll) {
+		return;
+	}
+	nextMagicPoll = now + std::chrono::milliseconds(500);
 	// Detect if Pimax LibMagic (DFR injector) was enabled after a scene application started and re-assert the
 	// PID of the current scene application.
 	const bool wasLibMagicEnabled = isLibMagicEnabled;
@@ -801,6 +886,8 @@ void PimaxCommon::EyeTrackingThread() {
 	const LONG periodMs = 1000 / 120; // Approx 120Hz
 	SetWaitableTimer(timer, &noDelay, periodMs, nullptr, nullptr, true);
 
+	pvrEyeTrackingInfo lastEyeTrackingInfo = {};
+
 	while (true) {
 		WaitForSingleObject(timer, 100);
 		if (!eyeTrackingRunning) {
@@ -810,7 +897,11 @@ void PimaxCommon::EyeTrackingThread() {
 		pvrEyeTrackingInfo eyeTrackingInfo = {};
 		shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
 		pvr_getEyeTrackingInfo(GetPvrSession(), GetPvrTime(), &eyeTrackingInfo);
-		if (eyeTrackingInfo.TimeInSeconds) {
+		// Real gaze always jitters. When the tracker stalls or another program takes it over, the runtime keeps returning
+		// the last gaze, which must not be passed on as current.
+		const bool isNew = memcmp(eyeTrackingInfo.GazeTan, lastEyeTrackingInfo.GazeTan, sizeof(eyeTrackingInfo.GazeTan)) != 0;
+		lastEyeTrackingInfo = eyeTrackingInfo;
+		if (eyeTrackingInfo.TimeInSeconds && isNew) {
 			// Convert PVR eye tracking data to angles for EyeTrackingOutput.
 			// PVR provides gaze as tangent values, convert to angles in radians.
 			const float leftAngleX = atanf(eyeTrackingInfo.GazeTan[pvrEye_Left].x);

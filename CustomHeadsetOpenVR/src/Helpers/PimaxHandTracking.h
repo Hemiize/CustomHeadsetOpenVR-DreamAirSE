@@ -1,4 +1,7 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #pragma once
+
+class PoseOrigin;
 
 // A class that acquires hand tracking data from the PVR API and forwards it to SteamVR
 class PimaxHandTracking {
@@ -15,7 +18,7 @@ public:
 	
 	// Update the hand tracking data
 	// Called from the PVR tracking thread
-	void RunFrame();
+	void RunFrame(const PoseOrigin& origin);
 	
 private:
 	bool probed = false;

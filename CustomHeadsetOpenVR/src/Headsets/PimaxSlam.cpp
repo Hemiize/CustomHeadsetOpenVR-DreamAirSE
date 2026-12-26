@@ -9,6 +9,7 @@
 #include "../Helpers/MiscHelper.h"
 #include "../Helpers/PoseJumpSmoother.h"
 #include "../Helpers/PoseNudgeSmoother.h"
+#include "../Helpers/PoseOrigin.h"
 #include "../Helpers/PoseReachLimit.h"
 #include "../Helpers/PoseTurnRate.h"
 #include "../Helpers/PoseVelocity.h"
@@ -32,6 +33,9 @@ static std::atomic<bool> s_usePimaxVelocity = false;
 static std::atomic<bool> s_smoothControllerJumps = true;
 static std::atomic<double> s_controllerSmoothing = 1;
 static std::atomic<bool> s_recenterPlayspace = true;
+
+// Outlives the tracking thread, which starts anew with every session. Only used by that thread.
+static PoseOrigin s_origin;
 
 // Fills in the velocities of a pose. velocityOffset is optional.
 static void SetPoseVelocity(vr::DriverPose_t& pose, const pvrPoseStatef& state, double pvrNow, PoseVelocity& poseVelocity,
@@ -384,6 +388,7 @@ public:
 				pose.qDriverFromHeadRotation.w = DirectX::XMVectorGetW(modelRotation);
 
 				pose.poseTimeOffset = poseState.TimeInSeconds - pvrNow;
+				s_origin.Apply(pose);
 
 				pose.poseIsValid = true;
 				pose.result = vr::TrackingResult_Running_OK;
@@ -841,6 +846,16 @@ void PimaxSlamDriver::PvrInputThread() {
 	CloseHandle(timer);
 }
 
+// The place of the headset, as PoseOrigin wants it.
+struct HeadPlace {
+	explicit HeadPlace(const pvrPoseStatef& state) :
+		position{ state.ThePose.Position.x, state.ThePose.Position.y, state.ThePose.Position.z },
+		orientation{ state.ThePose.Orientation.x, state.ThePose.Orientation.y, state.ThePose.Orientation.z, state.ThePose.Orientation.w } {
+	}
+	const double position[3];
+	const double orientation[4];
+};
+
 void PimaxSlamDriver::PvrTrackingThread() {
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
@@ -852,6 +867,17 @@ void PimaxSlamDriver::PvrTrackingThread() {
 	
 	bool hasRecentered = false;
 	double trackingSinceTime = 0;
+	if (s_recenterPlayspace && s_origin.IsKnown()) {
+		// The connection was lost. Recentering again would move the playspace to wherever the head is now.
+		shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
+		pvrTrackingOrigin origin = pvrTrackingOrigin_EyeLevel;
+		pvr_getTrackingOriginType(GetPvrSession(), &origin);
+		if (origin != pvrTrackingOrigin_FloorLevel) { // otherwise it is still the same session
+			pvr_setTrackingOriginType(GetPvrSession(), pvrTrackingOrigin_FloorLevel);
+			s_origin.Reuse();
+		}
+		hasRecentered = true;
+	}
 	PoseVelocity poseVelocity("the headset", PoseVelocity::head);
 	PoseTurnRate turnRate("the headset");
 	PoseVelocityOffset velocityOffset;
@@ -883,9 +909,23 @@ void PimaxSlamDriver::PvrTrackingThread() {
 			// Players tend to start from a similar location at every boot.
 			shared_lock_guard<std::shared_mutex> lock(PimaxCommon::pvrLock);
 			pvr_setTrackingOriginType(GetPvrSession(), pvrTrackingOrigin_FloorLevel);
+			// Ask for the same moment twice, so that only the recenter is between the two.
+			pvrTrackingState before = {}, after = {};
+			pvr_getTrackingState(GetPvrSession(), pvrNow, &before);
 			pvr_recenterTrackingOrigin(GetPvrSession());
+			pvr_getTrackingState(GetPvrSession(), pvrNow, &after);
+			if ((before.HeadPose.StatusFlags & after.HeadPose.StatusFlags) & pvrStatus_PositionTracked) {
+				const HeadPlace from(before.HeadPose), to(after.HeadPose);
+				s_origin.Learn(from.position, from.orientation, to.position, to.orientation);
+			}
+			trackingState = after;
 			DriverLog("Recentered PVR tracking");
 			hasRecentered = true;
+		}
+
+		if (trackingState.HeadPose.StatusFlags & pvrStatus_PositionTracked) {
+			const HeadPlace head(trackingState.HeadPose);
+			s_origin.Follow(head.position, head.orientation, pvrNow - trackingSinceTime > 2);
 		}
 
 		// Update the headset pose.
@@ -906,6 +946,7 @@ void PimaxSlamDriver::PvrTrackingThread() {
 				SetPoseVelocity(pose, trackingState.HeadPose, pvrNow, poseVelocity, turnRate, &velocityOffset);
 
 				pose.poseTimeOffset = trackingState.HeadPose.TimeInSeconds - pvrNow;
+				s_origin.Apply(pose);
 
 				pose.poseIsValid = true;
 				pose.result = vr::TrackingResult_Running_OK;
@@ -924,7 +965,7 @@ void PimaxSlamDriver::PvrTrackingThread() {
 		}
 
 		// Update the hand tracking state.
-		pimaxHandTracking.RunFrame();
+		pimaxHandTracking.RunFrame(s_origin);
 	}
 
 	// Report that tracking is lost. If the last pose was a valid one, SteamVR keeps showing it until the connection is back.

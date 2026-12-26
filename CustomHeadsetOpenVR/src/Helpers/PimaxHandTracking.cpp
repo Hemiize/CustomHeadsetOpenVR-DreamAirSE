@@ -1,3 +1,4 @@
+// Modified by hemiize, December 2026. What changed and why is in README.md.
 #include "PimaxHandTracking.h"
 #include "../Driver/DriverLog.h"
 
@@ -6,6 +7,7 @@
 #ifdef PVR_EXISTS
 
 #include "MiscHelper.h"
+#include "PoseOrigin.h"
 #include "openvr_driver.h"
 
 #include <DirectXMath.h>
@@ -342,7 +344,7 @@ public:
 		}
 	}
 
-	void UpdateTrackingState(bool enabled, const pvrSkeletalData& skeletalData, const pvrHandTrackingInputState& inputState) {
+	void UpdateTrackingState(bool enabled, const pvrSkeletalData& skeletalData, const pvrHandTrackingInputState& inputState, const PoseOrigin& origin) {
 		if (deviceIndex == vr::k_unTrackedDeviceIndexInvalid) {
 			return;
 		}
@@ -368,6 +370,7 @@ public:
 			pose.qRotation.y = wrist.Orientation.y;
 			pose.qRotation.z = wrist.Orientation.z;
 			pose.qRotation.w = wrist.Orientation.w;
+			origin.Apply(pose);
 
 			pose.poseIsValid = true;
 			pose.result = vr::TrackingResult_Running_OK;
@@ -487,7 +490,7 @@ void PimaxHandTracking::RunBackground(){
 	}
 }
 
-void PimaxHandTracking::RunFrame(){
+void PimaxHandTracking::RunFrame(const PoseOrigin& origin){
 	if(!supported){
 		return;
 	}
@@ -513,7 +516,7 @@ void PimaxHandTracking::RunFrame(){
 		std::shared_lock lock(s_handDriverMutex);
 		for (uint32_t side = 0; side < 2; side++) {
 			if (s_handDriver[side]) {
-				s_handDriver[side]->UpdateTrackingState(enabled, skeletalData[side], inputState);
+				s_handDriver[side]->UpdateTrackingState(enabled, skeletalData[side], inputState, origin);
 			}
 		}
 	}
@@ -533,7 +536,7 @@ void PimaxHandTracking::Stop(){
 void PimaxHandTracking::RunBackground(){
 }
 
-void PimaxHandTracking::RunFrame(){
+void PimaxHandTracking::RunFrame(const PoseOrigin& origin){
 }
 
 #endif // PVR_EXISTS

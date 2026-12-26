@@ -81,6 +81,15 @@ static pvrPoseStatef State(int d, double t) {
 	if (d && Glitch(asked)) { s.ThePose.Position.x += 0.1f; static bool admits = Env("MOCK_GLITCH") > 1; if (admits) s.StatusFlags = 1; }
 	return s;
 }
+// MOCK_MAP=1: as on the real Dream Air SE, every session starts in the coordinates of a room map until it is recentered. 2: and it is
+// another map after the first session, as if the service had been restarted. The first recenter leads to the known motion.
+struct Map { double yaw = 0; V3 to = {}; };
+static Map Now_; static int Origin_; static std::mutex MapLock;
+static void NewSession() { std::lock_guard<std::mutex> l(MapLock); Origin_ = 0; Now_ = {}; if (Env("MOCK_MAP") > 0) Now_ = Env("MOCK_MAP") > 1 && Env("MOCK_MAPDONE") > 0 ? Map{ -40 * PI / 180, { -9, 1, 3 } } : Map{ 83 * PI / 180, { 4, -2, -6 } }; }
+static void ToMap(pvrPoseStatef& s) { std::lock_guard<std::mutex> l(MapLock); Q4 t = Axis(0, 1, 0, Now_.yaw); auto& p = s.ThePose.Position; auto& o = s.ThePose.Orientation; auto& v = s.LinearVelocity; V3 a = Rot(t, { p.x, p.y, p.z }), b = Rot(t, { v.x, v.y, v.z }); Q4 q = Mul(t, { o.w, o.x, o.y, o.z });
+	p = { (float)(a.x + Now_.to.x), (float)(a.y + Now_.to.y - (!Origin_ ? 1.675 : 0)), (float)(a.z + Now_.to.z) }; o = { (float)q.x, (float)q.y, (float)q.z, (float)q.w }; v = { (float)b.x, (float)b.y, (float)b.z }; }
+static void Recenter() { if (!(Env("MOCK_MAP") > 0)) return; pvrPoseStatef h = State(0, Now()); ToMap(h); std::lock_guard<std::mutex> l(MapLock); if (!(Env("MOCK_MAPDONE") > 0)) { Keep("MOCK_MAPDONE", 1); Now_ = {}; return; }
+	auto& q = h.ThePose.Orientation; auto& p = h.ThePose.Position; double y = -2 * atan2(q.y, q.w); V3 a = Rot(Axis(0, 1, 0, y), { p.x, 0, p.z }), b = Rot(Axis(0, 1, 0, y), Now_.to); Now_ = { Now_.yaw + y, { b.x - a.x, Now_.to.y, b.z - a.z } }; }
 // MOCK_LOST=1: for 1.5 of every 8 s the headset only knows its rotation, the position stays where it was, as in the logs after standby
 static bool Lost(double t) { static bool on = Env("MOCK_LOST") > 0; return on && fmod(t, 8.0) < 1.5; }
 // MOCK_HANDS=1: camera hand tracking, both hands visible for 4 of every 6 s
@@ -92,8 +101,11 @@ extern "C" __declspec(dllexport) pvrInterface* getPvrInterface(uint32_t, uint32_
 	void** f = (void**)&I; for (size_t i = 0; i < sizeof(I) / sizeof(void*); i++) f[i] = (void*)Stub;
 	I.initialise = [] { return pvr_success; };
 	I.shutdown = [] {};
-	I.createHmd = [](pvrHmdHandle* h) { if (Env("MOCK_OUTUNTIL") > Now()) { Sleep(300); return (pvrResult)-1; } /* MOCK_HALFN=n: that many sessions in a row */ if (Env("MOCK_HALF") > 0 && Env("MOCK_HALFDONE") < (Env("MOCK_HALFN") > 1 ? Env("MOCK_HALFN") : 1)) { Keep("MOCK_HALFDONE", Env("MOCK_HALFDONE") + 1); Keep("MOCK_HALFUNTIL", Now() + Env("MOCK_HALF")); } Creates++; int l = ++Live; if (l > MaxLive) MaxLive = l; Sleep(20); *h = (pvrHmdHandle)&Hmd; return (pvrResult)pvr_success; };
+	I.createHmd = [](pvrHmdHandle* h) { if (Env("MOCK_OUTUNTIL") > Now()) { Sleep(300); return (pvrResult)-1; } /* MOCK_HALFN=n: that many sessions in a row */ if (Env("MOCK_HALF") > 0 && Env("MOCK_HALFDONE") < (Env("MOCK_HALFN") > 1 ? Env("MOCK_HALFN") : 1)) { Keep("MOCK_HALFDONE", Env("MOCK_HALFDONE") + 1); Keep("MOCK_HALFUNTIL", Now() + Env("MOCK_HALF")); } Creates++; NewSession(); int l = ++Live; if (l > MaxLive) MaxLive = l; Sleep(20); *h = (pvrHmdHandle)&Hmd; return (pvrResult)pvr_success; };
 	I.destroyHmd = [](pvrHmdHandle) { Destroys++; Live--; QuitUntilDestroyed = false; };
+	I.setTrackingOriginType = [](pvrHmdHandle, pvrTrackingOrigin o) { Origin_ = o; return pvr_success; };
+	I.getTrackingOriginType = [](pvrHmdHandle, pvrTrackingOrigin* o) { *o = (pvrTrackingOrigin)Origin_; return pvr_success; };
+	I.recenterTrackingOrigin = [](pvrHmdHandle) { Recenter(); return pvr_success; };
 	I.getVersionString = []() -> const char* { return "mock"; };
 	I.getTimeSeconds = [] { return Now(); };
 	I.getHmdInfo = [](pvrHmdHandle, pvrHmdInfo* o) { *o = {}; strcpy_s(o->ProductName, "Pimax Dream Air SE"); strcpy_s(o->Manufacturer, "Pimax"); strcpy_s(o->SerialNumber, "MOCK0000"); o->ProductId = 0x42; o->VendorId = 0x34A4; o->Resolution = { 5088, 2544 }; return pvr_success; };
@@ -109,14 +121,14 @@ extern "C" __declspec(dllexport) pvrInterface* getPvrInterface(uint32_t, uint32_
 		static double out = Env("MOCK_OUT"), outFrom = Now() + 12; static double nextOut = 0;
 		if (out > 0 && Now() > outFrom && Now() > nextOut && fabs(PhaseTime(Now()) - 9.1) < 0.2) { nextOut = Now() + out; Keep("MOCK_OUTUNTIL", Now() + 0.5); Keep("MOCK_HALFDONE", 0); o->ShouldQuit = 1; }
 		if (n > 0 && Now() > next) { next = Now() + n; o->ShouldQuit = 1; } return pvr_success; };
-	I.getTrackingState = [](pvrHmdHandle, double t, pvrTrackingState* o) { Tracking.Hit(); *o = {}; /* MOCK_STALL=ms: twice a second the answer takes that long, as when Windows is busy */ static double stall = Env("MOCK_STALL"), nextStall = 0; if (stall > 0 && Now() > nextStall) { nextStall = Now() + 0.37 + 0.001 * (rand() % 250); Sleep((DWORD)stall); } static bool blank = Env("MOCK_BLANK") > 0; if (blank && fmod(t, 3.0) < 0.05) { /* MOCK_BLANK=1: the server doesn't know the client for a moment */ o->HeadPose.ThePose.Orientation.w = o->HandPoses[0].ThePose.Orientation.w = o->HandPoses[1].ThePose.Orientation.w = 1; for (int h = 0; h < 2; h++) { o->HandPoses[h].ThePose.Orientation.y = -0.906f; o->HandPoses[h].ThePose.Orientation.w = 0.424f; o->HandPoses[h].ThePose.Position = { 0.352f, 5.713f, -2.533f }; } /* as recorded on a Dream Air SE: its origin after a recenter */ return pvr_success; } o->HeadPose = State(0, t); if (Lost(t)) { o->HeadPose.StatusFlags = 1; o->HeadPose.ThePose.Position = State(0, floor(t / 8.0) * 8.0).ThePose.Position; } o->HandPoses[0] = State(1, t); o->HandPoses[1] = State(2, t); return pvr_success; };
+	I.getTrackingState = [](pvrHmdHandle, double t, pvrTrackingState* o) { Tracking.Hit(); *o = {}; /* MOCK_STALL=ms: twice a second the answer takes that long, as when Windows is busy */ static double stall = Env("MOCK_STALL"), nextStall = 0; if (stall > 0 && Now() > nextStall) { nextStall = Now() + 0.37 + 0.001 * (rand() % 250); Sleep((DWORD)stall); } static bool blank = Env("MOCK_BLANK") > 0; if (blank && fmod(t, 3.0) < 0.05) { /* MOCK_BLANK=1: the server doesn't know the client for a moment */ o->HeadPose.ThePose.Orientation.w = o->HandPoses[0].ThePose.Orientation.w = o->HandPoses[1].ThePose.Orientation.w = 1; for (int h = 0; h < 2; h++) { o->HandPoses[h].ThePose.Orientation.y = -0.906f; o->HandPoses[h].ThePose.Orientation.w = 0.424f; o->HandPoses[h].ThePose.Position = { 0.352f, 5.713f, -2.533f }; } /* as recorded on a Dream Air SE: its origin after a recenter */ return pvr_success; } o->HeadPose = State(0, t); if (Lost(t)) { o->HeadPose.StatusFlags = 1; o->HeadPose.ThePose.Position = State(0, floor(t / 8.0) * 8.0).ThePose.Position; } o->HandPoses[0] = State(1, t); o->HandPoses[1] = State(2, t); static const bool map = Env("MOCK_MAP") > 0; if (map) { ToMap(o->HeadPose); ToMap(o->HandPoses[0]); ToMap(o->HandPoses[1]); } return pvr_success; };
 	I.getEyeTrackingInfo = [](pvrHmdHandle, double t, pvrEyeTrackingInfo* o) { *o = {}; static bool fr = [] { char b[32] = {}; GetEnvironmentVariableA("MOCK_GAZE", b, 32); return !strcmp(b, "freeze"); }(); static double first = t; o->TimeInSeconds = t; double g = fr && t - first > 10 ? 0.1 : 0.1 + 0.001 * Gauss(); o->GazeTan[0] = o->GazeTan[1] = { (float)g, (float)g }; return pvr_success; };
 	I.getInputState = [](pvrHmdHandle, pvrInputState* o) { Input.Hit(); memset(o, 0, sizeof *o); o->TimeInSeconds = Now();
 		// one control after the other, half a second each; the client knows the same timetable
 		int k = (int)(Now() * 2) % 10; for (int h = 0; h < 2; h++) { if (k < 8) o->HandButtons[h] = 1u << k; if (k == 2) o->Trigger[h] = 0.75f; if (k == 3) o->Grip[h] = 0.5f; if (k == 8) o->JoyStick[h] = { 0.6f, -0.3f }; }
 		return pvr_success; };
 	if (Hands()) {
-		I.getHandTrackingSkeletalData = [](pvrHmdHandle, pvrHandDeviceType h, double t, pvrSkeletalData* o) { *o = {}; if (!HandSeen(t)) return pvr_success; o->boneCount = 32; pvrPosef w = State(1 + h, t).ThePose;
+		I.getHandTrackingSkeletalData = [](pvrHmdHandle, pvrHandDeviceType h, double t, pvrSkeletalData* o) { *o = {}; if (!HandSeen(t)) return pvr_success; o->boneCount = 32; pvrPoseStatef m = State(1 + h, t); if (Env("MOCK_MAP") > 0) ToMap(m); pvrPosef w = m.ThePose;
 			for (int b = 0; b < 32; b++) { o->boneTransforms[b] = w; if (b > 1) o->boneTransforms[b].Position.y += 0.01f * ((b - 2) % 5 + 1); } o->boneTransforms[0].Position = { NAN, NAN, NAN }; return pvr_success; };
 		I.getHandTrackingInputState = [](pvrHmdHandle, pvrHandTrackingInputState* o) { *o = {}; o->TimeInSeconds = Now(); o->IsValid[0] = o->IsValid[1] = HandSeen(Now()); return pvr_success; };
 	} else { I.getHandTrackingSkeletalData = nullptr; I.getHandTrackingInputState = nullptr; }

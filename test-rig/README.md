@@ -16,6 +16,16 @@ record.cmd recording-dream-air-se.txt 60
 
 `origin_test.cmd real` checks with Pimax's service and the real headset whether the playspace would survive a lost connection. Close SteamVR and leave the headset lying still.
 
+## Logging a session
+
+```
+session_log.cmd <folder>
+```
+
+Start it before or while playing. It ends when SteamVR closes and writes everything into a new folder with the date: the poses Pimax reports, the poses SteamVR shows, the timing of every frame, events, battery and CPU load. Pressing both sticks for a second sets a marker, for moments you want to look at later. It takes about 3 % of one core and 1.2 GB per hour. It only reads.
+
+At the end `session_report.py` turns that into `report.md`: frame rates, how far off the controllers were each time Pimax's tracking jumped, with and without this driver's corrections, and what happened before each marker. You can also run it on a session that is still going. Like the recordings, the logs show how you move, so think before you share them.
+
 ## The whole driver
 
 ```

@@ -17,6 +17,7 @@ Usage:
 """
 
 import ctypes
+import json
 import logging
 import logging.handlers
 import math
@@ -125,6 +126,7 @@ class Pvr:
 
 
 OPENVR_DLL = r"C:\Program Files (x86)\Steam\steamapps\common\SteamVR\bin\win64\openvr_api.dll"
+ROOM_FILE = r"C:\Program Files (x86)\Steam\config\chaperone_info.vrchap"
 APP_BACKGROUND = 3
 UNIVERSE_RAW = 2
 CHAPERONE_LIVE = 1
@@ -216,6 +218,13 @@ class SteamVR:
         if not ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_bool)(self.setup[CS_COMMIT])(CHAPERONE_LIVE, False):
             raise RuntimeError("CommitWorkingCopy failed")
 
+    def save_standing(self, zero):
+        """Like set_standing(), but SteamVR also writes it to its room file. Only the older interface does that."""
+        saver = self.table("IVRChaperoneSetup_006")
+        ctypes.CFUNCTYPE(None, ctypes.POINTER(Matrix34))(saver[CS_SET_STANDING])(ctypes.byref(zero))
+        if not ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_int)(saver[CS_COMMIT])(CHAPERONE_LIVE):
+            raise RuntimeError("CommitWorkingCopy failed")
+
     def buzz(self, index, seconds):
         pulse = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_ushort)(self.system[SYS_HAPTIC])
         end = time.monotonic() + seconds
@@ -249,6 +258,21 @@ def steamvr_recenter():
         return math.degrees(math.atan2(sin_t, cos_t))
 
 
+def saved_standing():
+    """The standing zero pose in SteamVR's room file, which the next start uses."""
+    with open(ROOM_FILE, encoding="utf-8") as f:
+        universes = json.load(f)["universes"]
+    # The one in use is the one that was written last, set_standing() makes SteamVR update its time.
+    standing = max(universes, key=lambda u: time.strptime(u["time"], "%a %b %d %H:%M:%S %Y"))["standing"]
+    x, y, z = standing["translation"]
+    s, c = math.sin(standing["yaw"]), math.cos(standing["yaw"])
+    zero = Matrix34()
+    for r, row in enumerate([[c, 0.0, s, -x], [0.0, 1.0, 0.0, -y], [-s, 0.0, c, -z]]):
+        for i in range(4):
+            zero.m[r][i] = row[i]
+    return zero
+
+
 def steamvr_set_floor(hand):
     """Put SteamVR's floor under a controller that lies still. Returns by how much it moved, in meters."""
     with SteamVR() as vr:
@@ -267,6 +291,17 @@ def steamvr_set_floor(hand):
         moved = floor - zero.m[1][3]
         zero.m[1][3] = floor
         vr.set_standing(zero)
+        # That is gone once SteamVR is closed. This is right for a recenter, the driver does its own at every start, but the
+        # floor would be wrong again. So save the height and nothing else.
+        try:
+            saved = saved_standing()
+            saved.m[1][3] = floor
+            try:
+                vr.save_standing(saved)
+            finally:
+                vr.set_standing(zero)  # back from the saved spot
+        except Exception as e:
+            raise RuntimeError(f"the floor is right now, but not saved for the next start: {e}")
         vr.buzz(index, 0.5)
         return moved
 

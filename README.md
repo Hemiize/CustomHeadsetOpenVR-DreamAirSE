@@ -74,7 +74,7 @@ The bold values are the only ones that are worse than the original, by less than
 
 The filter was fitted to this same session. On two recordings that it has never seen, the error 24 ms ahead is between 0.3 mm above and 4.2 mm below the original for hands up to 1.6 m/s, with 30 to 57 % less jitter. In the longer one there are only 40 frames of quicker movement and those are 2 mm worse, in the other one quicker movement is better.
 
-Three things it can't do. What a hand does in the next moments can't be known, so some error and jitter always remains: a filter trained for nothing but less jitter still keeps about 80 % of what is left here and is up to twice as far off. When Pimax itself has the controller in the wrong place, this driver only softens the way back. And the simulated headset swings its hands in perfect curves, where the version before this filter is about half a millimeter better. In the recordings people don't move like that, and in their longest swings the new filter is 28 to 36 % more accurate than the original.
+Three things it can't do. What a hand does in the next moments can't be known, so some error and jitter always remains: a filter trained for nothing but less jitter still keeps about 80 % of what is left here and is about twice as far off in normal movement. When Pimax itself has the controller in the wrong place, this driver only softens the way back. And the simulated headset swings its hands in perfect curves, where the version before this filter is about 1 mm better. In the recordings people don't move like that, and in their longest swings the new filter is 28 to 36 % more accurate than the original.
 
 ### Connection, starting and closing
 

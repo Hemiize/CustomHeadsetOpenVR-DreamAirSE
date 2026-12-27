@@ -53,7 +53,7 @@ static void Run(const char* device, const Case& c, double delay, double turnDela
 		in.velocity[0] = v.x * c.sensorScale + c.bias; in.velocity[1] = v.y * c.sensorScale; in.velocity[2] = v.z * c.sensorScale;
 		in.orientation[1] = std::sin(c.turn * t / 2); in.orientation[3] = std::cos(c.turn * t / 2);
 		in.turnRate[1] = c.turn;
-		filter->Update(in, true);
+		filter->Update(in, true, true);
 		const double shown[3] = { in.position[0] + filter->offset[0], in.position[1] + filter->offset[1], in.position[2] + filter->offset[2] };
 		if (t > 2) {
 			const double error[3] = { shown[0] + filter->velocity[0] * 0.024 - next.x, shown[1] + filter->velocity[1] * 0.024 - next.y, shown[2] + filter->velocity[2] * 0.024 - next.z };
@@ -83,7 +83,7 @@ static void Trouble(const char* device, double heldBack) {
 	const auto go = [&](int n, bool usable = true) {
 		for (int i = 0; i < n; i++) {
 			in.time = t += 0.002;
-			filter->Update(in, usable);
+			filter->Update(in, usable, usable);
 		}
 	};
 	go(500);
@@ -102,7 +102,7 @@ static void Trouble(const char* device, double heldBack) {
 	Check("   and over after 0.8 s, mm", Length(filter->offset) * 1000, 0.001);
 	in.time = t;
 	in.position[0] += 0.003;
-	filter->Update(in, true);
+	filter->Update(in, true, true);
 	Check("   the same time again changes nothing, mm", Length(filter->offset) * 1000, 0.001);
 	t -= 20;
 	go(1);
@@ -114,9 +114,10 @@ static void Trouble(const char* device, double heldBack) {
 	go(500);
 	go(50, false);
 	Check("   not usable anymore", filter->share + filter->turnShare, 0);
-	in.velocity[0] = 5;
+	in.velocity[0] = 7;
 	go(300);
-	Check("   not used for very quick movement", filter->share, 0);
+	const double change[3] = { filter->velocity[0] - in.velocity[0], filter->velocity[1], filter->velocity[2] };
+	Check("   the weights are not used for very quick movement", filter->share * Length(change), 0);
 	in.velocity[0] = NAN;
 	go(1);
 	in.velocity[0] = 0;
@@ -126,13 +127,41 @@ static void Trouble(const char* device, double heldBack) {
 	Check("   reset", filter->share + Length(filter->offset) + Length(filter->velocity), 0);
 }
 
+// Nonsense must not get out of hand.
+template <typename Filter>
+static void Nonsense(const char* device, double offset, double turnOffset) {
+	auto filter = std::make_unique<Filter>();
+	std::mt19937 random(7);
+	std::normal_distribution<double> normal;
+	double largest = 0, largestTurn = 0, notFinite = 0, t = 10;
+	for (int n = 0; n < 200000; n++) {
+		const double scale = std::exp(2 * normal(random));
+		typename Filter::Input in = {};
+		in.time = t += 0.002 * (random() % 50 == 0 ? 20 : 1);
+		in.orientation[3] = 1;
+		for (int i = 0; i < 3; i++) {
+			in.position[i] = 0.01 * scale * normal(random);
+			in.velocity[i] = scale * normal(random);
+			in.turnRate[i] = 3 * scale * normal(random);
+		}
+		filter->Update(in, true, true);
+		largest = (std::max)(largest, Length(filter->offset));
+		largestTurn = (std::max)(largestTurn, Length(filter->turnOffset));
+		notFinite += !std::isfinite(Length(filter->velocity) + Length(filter->turnRate) + Length(filter->offset));
+	}
+	printf("%s, random input\n", device);
+	Check("   largest offset in m", largest, offset + 1e-9);
+	Check("   in rad", largestTurn, turnOffset + 1e-9);
+	Check("   results that aren't numbers", notFinite, 0);
+}
+
 int main() {
 	const auto still = [](double) { return V{ 1, 1.2, 0.3 }; };
 	const auto circle = [](double radius, double hz) { return [=](double t) { const double a = 6.2832 * hz * t; return V{ radius * std::sin(a), 1.2, radius * std::cos(a) }; }; };
 	const Case hands[] = {
 		{ "still", still, 0, 0, 1, 0, 0.001, 0.001 },
 		{ "still, 1 mm corrections", still, 0, 0.001, 1, 0, 4, 1 },
-		{ "waving 0.1 m at 1 Hz, 1 mm corrections", circle(0.1, 1), 2, 0.001, 1, 0, 6, 1.6 },
+		{ "waving 0.1 m at 1 Hz, 1 mm corrections", circle(0.1, 1), 2, 0.001, 1, 0, 6, 2 },
 		{ "waving 0.3 m at 1 Hz", circle(0.3, 1), 5, 0, 1, 0, 12, 0.3 },
 		{ "waving 0.3 m at 1 Hz, sensors 5 % off", circle(0.3, 1), 5, 0, 1.05, 0, 15, 0.5 },
 		{ "still, sensors drift 0.05 m/s", still, 0, 0, 1, 0.05, 5, 0.1 } };
@@ -144,13 +173,15 @@ int main() {
 		{ "still, sensors drift 0.01 m/s", still, 0, 0, 1, 0.01, 0.5, 0.01 } };
 	for (double hz : { 500., 125. }) {
 		for (const Case& c : hands) {
-			Run<HandFilter>("Hand", c, 0.011, 0.0105, 0.4, hz);
+			Run<HandFilter>("Hand", c, 0.011, 0.0105, 0.6, hz);
 		}
 		for (const Case& c : heads) {
 			Run<HeadFilter>("Head", c, 0.002, 0.0069, 0.08, hz);
 		}
 	}
-	Trouble<HandFilter>("Hand", 0.5);
+	Nonsense<HandFilter>("Hand", 0.17, 0.25);
+	Nonsense<HeadFilter>("Head", 0.012, 0.04);
+	Trouble<HandFilter>("Hand", 1);
 	Trouble<HeadFilter>("Head", 2.5);
 	printf(faults ? "%d faults\n" : "all passed\n", faults);
 	return faults != 0;

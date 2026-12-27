@@ -32,7 +32,7 @@ At the end `session_report.py` turns that into `report.md`: frame rates, how far
 python fit_filter.py <session folder>
 ```
 
-This makes `PoseFilterWeights.h` from a logged session. It should have a few hours, with everything you usually do. It needs numpy and scipy, about 8 GB of memory and 3 minutes. The comment at the top of the script says how it works. The delays in it are those of a Dream Air SE, measure them first if yours is another headset.
+This makes `PoseFilterWeights.h` from a logged session. It should have a few hours, with everything you usually do. It needs numpy and scipy, about 12 GB of memory and 10 minutes. The comment at the top of the script says how it works. The delays in it are those of a Dream Air SE, measure them first if yours is another headset.
 
 ## The whole driver
 

@@ -4,6 +4,8 @@
 #include "PoseFilterWeights.h"
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
+#include <iterator>
 
 // Finds the pose and velocity that predict best and jitter least.
 //
@@ -14,7 +16,11 @@
 // from one frame to the next and for trailing behind the movement.
 //
 // It only adds up differences to the last 0.3 seconds, so after that time nothing of an error is left.
-template <const auto& weights>
+//
+// For the controllers a small neural network adjusts the weights to how the last moments went: how quickly the device moved and
+// how large the corrections were at which time. It only chooses weights, it never adds anything of its own, so without movement
+// and without corrections nothing happens.
+template <const auto& weights, auto network = nullptr>
 class PoseFilter {
 public:
 	void Reset() {
@@ -67,6 +73,10 @@ public:
 		}
 		Clear();
 
+		double changeToOffset[size] = {}, changeToRate[size] = {};
+		if constexpr (network != nullptr) {
+			AskNetwork(time, changeToOffset, changeToRate);
+		}
 		int k = 0;
 		while (k < weights.speeds - 2 && recentSpeed > weights.speed[k + 1]) {
 			k++;
@@ -74,8 +84,8 @@ public:
 		const double ratio = (std::max)(recentSpeed, weights.speed[0]) / weights.speed[k];
 		const double share = (std::min)(std::log(ratio) / std::log(weights.speed[k + 1] / weights.speed[k]), 1.0);
 		for (int n = 0; n < size; n++) {
-			const double toOffset = weights.offset[k][n] * (1 - share) + weights.offset[k + 1][n] * share;
-			const double toRate = weights.rate[k][n] * (1 - share) + weights.rate[k + 1][n] * share;
+			const double toOffset = weights.offset[k][n] * (1 - share) + weights.offset[k + 1][n] * share + changeToOffset[n];
+			const double toRate = weights.rate[k][n] * (1 - share) + weights.rate[k + 1][n] * share + changeToRate[n];
 			Part& part = n < weights.corrections ? byCorrections : byVelocity;
 			for (int i = 0; i < 3; i++) {
 				part.offset[i] += toOffset * terms[n][i];
@@ -92,6 +102,22 @@ public:
 	// The highest of the last moments.
 	double Speed() const {
 		return recentSpeed;
+	}
+
+	// How quickly the velocity changes.
+	void Acceleration(double (&result)[3]) const {
+		constexpr double window = 0.03;
+		result[0] = result[1] = result[2] = 0;
+		if (count == 0) {
+			return;
+		}
+		const Sample& now = Newest();
+		Sample then;
+		int from = count - 1;
+		Find(now.time - window, from, then);
+		for (int i = 0; i < 3; i++) {
+			result[i] = (now.velocity[i] - then.velocity[i]) / window;
+		}
 	}
 
 	struct Part {
@@ -112,6 +138,73 @@ private:
 		double corrected[3]; // the sum of all corrections
 		double velocity[3];
 	};
+
+	// How much to change the weights by.
+	void AskNetwork(double time, double (&toOffset)[size], double (&toRate)[size]) const {
+		static constexpr double speedLags[] = { 0, 0.008, 0.02, 0.024, 0.05, 0.06, 0.12, 0.25 };
+		static constexpr double correctionLags[] = { 0, 0.006, 0.012, 0.02, 0.03, 0.042, 0.056, 0.06, 0.19 };
+		static constexpr int windows[][2] = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 4 }, { 4, 5 }, { 5, 6 }, { 0, 7 }, { 7, 8 } };
+		Sample speeds[std::size(speedLags)], moments[std::size(correctionLags)];
+		for (int n = 0, from = count - 1; n < (int)std::size(speedLags); n++) {
+			Find(time - speedLags[n], from, speeds[n]);
+		}
+		for (int n = 0, from = count - 1; n < (int)std::size(correctionLags); n++) {
+			Find(time - correctionLags[n], from, moments[n]);
+		}
+		const auto size3 = [](const double (&a)[3], const double (&b)[3], double scale) {
+			const double x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+			return std::sqrt(x * x + y * y + z * z) / scale;
+		};
+		const double nothing[3] = {};
+		const auto& now = speeds[0].velocity;
+		constexpr double speedScale = network->speedScale;
+
+		constexpr int inputs = network->inputs, hidden = network->hidden;
+		double input[inputs];
+		int i = 0;
+		for (int n : { 0, 2, 4, 6, 7 }) {
+			input[i++] = std::log(size3(speeds[n].velocity, nothing, speedScale) + 0.04);
+		}
+		input[i++] = std::log(recentSpeed / speedScale + 0.04);
+		for (int n : { 1, 3, 5 }) {
+			input[i++] = std::log(size3(now, speeds[n].velocity, speedScale) + 0.04);
+		}
+		for (const auto& window : windows) {
+			input[i++] = std::log(size3(moments[window[0]].corrected, moments[window[1]].corrected, network->correctionScale) + 0.1);
+		}
+		for (int n : { 3, 5 }) { // whether it speeds up or brakes
+			double product = 0;
+			for (int axis = 0; axis < 3; axis++) {
+				product += now[axis] * (now[axis] - speeds[n].velocity[axis]) / (speedScale * speedScale);
+			}
+			input[i++] = product / (size3(now, nothing, speedScale) * size3(now, speeds[n].velocity, speedScale) + 0.01);
+		}
+		static_assert(inputs == 5 + 1 + 3 + 8 + 2);
+
+		double normal[inputs], first[hidden], second[hidden];
+		for (int n = 0; n < inputs; n++) {
+			normal[n] = std::clamp((input[n] - network->mean[n]) * network->scale[n], -4.0, 4.0);
+		}
+		for (int h = 0; h < hidden; h++) {
+			first[h] = std::tanh(Sum(network->first[h], normal) + network->firstBias[h]);
+		}
+		for (int h = 0; h < hidden; h++) {
+			second[h] = std::tanh(Sum(network->second[h], first) + network->secondBias[h]);
+		}
+		for (int n = 0; n < size; n++) {
+			toOffset[n] = Sum(network->offset[n], second) + network->offsetBias[n];
+			toRate[n] = Sum(network->rate[n], second) + network->rateBias[n];
+		}
+	}
+
+	template <size_t n>
+	static double Sum(const double (&a)[n], const double (&b)[n]) {
+		double sum = 0;
+		for (size_t i = 0; i < n; i++) {
+			sum += a[i] * b[i];
+		}
+		return sum;
+	}
 
 	void Clear() {
 		byCorrections = byVelocity = {};
@@ -147,18 +240,22 @@ private:
 };
 
 // Both filters of a device.
-template <const auto& positionWeights, const auto& rotationWeights>
+template <const auto& positionWeights, const auto& rotationWeights, auto positionNetwork = nullptr,
+	auto rotationNetwork = nullptr>
 class PoseFilters {
 public:
 	struct Limits {
 		double usual; // meters, much larger corrections are kept back at first and glide in
+		double usualTime; // seconds, what the device moves in this time is added, quick movement needs larger corrections
 		double usualTurn; // the same in radians
 		double step; // an even larger correction is shown at once, for that there is something else or nothing at all
 		double turn;
 		double offset; // the most that is ever added to the position
 		double turnOffset; // and to the orientation
-		double quick; // m/s, from here to twice of it the results fade out, there was too little of that to learn from
+		double strength; // how much of what the weights add to the position to use, less is more accurate but jitters more
+		double quick; // m/s, from here to twice of it the weights fade out, there was too little of that to learn from
 		double quickTurn; // rad/s
+		bool staysWhenQuick; // whether to only spread the large corrections then, instead of leaving the position to something else
 	};
 
 	explicit PoseFilters(const Limits& limits) : limits(limits) {
@@ -169,7 +266,7 @@ public:
 		rotation.Reset();
 		held = heldTurn = {};
 		hasLast = false;
-		usable = share = turnShare = 0;
+		share = turnShare = usable = turnUsable = 0;
 		for (int i = 0; i < 3; i++) {
 			offset[i] = turnOffset[i] = velocity[i] = turnRate[i] = 0;
 		}
@@ -185,8 +282,8 @@ public:
 		bool rotationJumped; // the same for the rotation
 	};
 
-	// isUsable is whether the velocities are known to be what the weights were made for.
-	void Update(const Input& input, bool isUsable) {
+	// The last two are whether the velocity and the turn rate are known to be what the weights were made for.
+	void Update(const Input& input, bool isUsable, bool isTurnUsable) {
 		if (!IsFinite(input)) { // it would never leave the sums again
 			Reset();
 			return;
@@ -213,23 +310,28 @@ public:
 				turned[0] = turned[1] = turned[2] = 0;
 			}
 		}
-		Hold(moved, limits.usual, dt, held);
+		Hold(moved, limits.usual + limits.usualTime * position.Speed(), dt, held);
 		Hold(turned, limits.usualTurn, dt, heldTurn);
 		position.Update(input.time, moved, input.velocity);
 		rotation.Update(input.time, turned, input.turnRate);
 		const double passed = (std::min)((std::max)(dt, 0.0), longestStep);
-		usable = isUsable ? (std::min)(usable + passed / fadeInTime, 1.0) : (std::max)(usable - passed / fadeOutTime, 0.0);
-		share = usable * std::clamp(2 - position.Speed() / limits.quick, 0.0, 1.0);
-		turnShare = usable * std::clamp(2 - rotation.Speed() / limits.quickTurn, 0.0, 1.0);
+		Fade(usable, isUsable, passed);
+		Fade(turnUsable, isTurnUsable, passed);
+		const double slow = std::clamp(2 - position.Speed() / limits.quick, 0.0, 1.0);
+		const double learned = limits.staysWhenQuick ? slow : 1;
+		share = limits.staysWhenQuick ? usable : usable * slow;
+		turnShare = turnUsable * std::clamp(2 - rotation.Speed() / limits.quickTurn, 0.0, 1.0);
 		last = input;
 		hasLast = true;
 
-		double rate[3];
+		double rate[3], acceleration[3];
+		position.Acceleration(acceleration);
 		Rotate(input.orientation, 1, rotation.byVelocity.offset, turnOffset);
 		Rotate(input.orientation, -1, rotation.byCorrections.rate, rate);
 		for (int i = 0; i < 3; i++) {
-			offset[i] = position.byCorrections.offset[i] + position.byVelocity.offset[i] + held.offset[i];
-			velocity[i] = input.velocity[i] + position.byCorrections.rate[i] + position.byVelocity.rate[i];
+			offset[i] = (position.byCorrections.offset[i] + position.byVelocity.offset[i]) * learned * limits.strength + held.offset[i];
+			velocity[i] = input.velocity[i] + (position.byCorrections.rate[i] + position.byVelocity.rate[i]) * learned +
+				acceleration[i] * quickLead * (1 - learned);
 			turnOffset[i] += rotation.byCorrections.offset[i] + heldTurn.offset[i];
 			turnRate[i] = input.turnRate[i] + rate[i] + rotation.byVelocity.rate[i];
 		}
@@ -249,7 +351,8 @@ private:
 	static constexpr double longestStep = 0.03; // after a longer pause the velocities don't explain the movement anymore
 	static constexpr double fadeInTime = 0.5;
 	static constexpr double fadeOutTime = 0.05;
-	static constexpr double holdTime = 0.05;
+	static constexpr double holdTime = 0.035;
+	static constexpr double quickLead = 0.013; // half of what it would take if the acceleration stayed the same
 
 	struct Held {
 		double offset[3] = {};
@@ -267,6 +370,10 @@ private:
 			held.rate[i] = (held.rate[i] - push * pull * passed) * keep;
 			step[i] *= shown;
 		}
+	}
+
+	static void Fade(double& share, bool in, double passed) {
+		share = in ? (std::min)(share + passed / fadeInTime, 1.0) : (std::max)(share - passed / fadeOutTime, 0.0);
 	}
 
 	static bool IsFinite(const Input& input) {
@@ -313,11 +420,12 @@ private:
 	}
 
 	const Limits limits;
-	PoseFilter<positionWeights> position;
-	PoseFilter<rotationWeights> rotation;
+	PoseFilter<positionWeights, positionNetwork> position;
+	PoseFilter<rotationWeights, rotationNetwork> rotation;
 	Held held;
 	Held heldTurn;
 	double usable = 0;
+	double turnUsable = 0;
 	Input last = {};
 	bool hasLast = false;
 };
@@ -325,13 +433,13 @@ private:
 class HeadFilter : public PoseFilters<headPosition, headRotation> {
 public:
 	// In 3.7 hours it added 10.5 mm and 2.1 degrees at most, and 1.2 mm and 0.2 degrees or less in 99 % of the time.
-	HeadFilter() : PoseFilters({ 0.01, 0.02, 0.01, 0.02, 0.012, 0.04, 1, 3 }) {
+	HeadFilter() : PoseFilters({ 0.01, 0, 0.02, 0.01, 0.02, 0.012, 0.04, 1, 1, 3, false }) {
 	}
 };
 
-class HandFilter : public PoseFilters<handPosition, handRotation> {
+class HandFilter : public PoseFilters<handPosition, handRotation, &handPositionNetwork, &handRotationNetwork> {
 public:
-	HandFilter() : PoseFilters({ 0.004, 0.02, 0.06, 0.1, 0.17, 0.25, 1.5, 5 }) {
+	HandFilter() : PoseFilters({ 0.004, 0.01, 0.02, 0.06, 0.1, 0.17, 0.25, 0.85, 1.2, 6, true }) {
 	}
 
 	// The weights are only right for velocities that are about as old as those of a Dream Air SE, 15 ms.

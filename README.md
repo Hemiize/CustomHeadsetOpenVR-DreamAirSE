@@ -44,7 +44,7 @@ How far off the original is when turning depends on the angle of the last recent
 
 ### Controllers
 
-- **Jitter.** Pimax tracks a controller with its motion sensors and corrects it by camera about twenty times a second. Those corrections are the shaking. They are now spread over a short moment, while movement felt by the sensors goes through without delay. How exactly was fitted to 3.7 hours of play, see [`fit_filter.py`](test-rig/fit_filter.py). ([`PoseFilter.h`](CustomHeadsetOpenVR/src/Helpers/PoseFilter.h), and [`PoseNudgeSmoother.h`](CustomHeadsetOpenVR/src/Helpers/PoseNudgeSmoother.h) for very quick movement and controllers with other delays)
+- **Jitter.** Pimax tracks a controller with its motion sensors and corrects it by camera about twenty times a second. Those corrections are the shaking. They are now spread over a short moment, while movement felt by the sensors goes through without delay. How exactly was fitted to 3.7 hours of play: a weighted sum of what happened in the last 0.3 seconds, with a small neural network that adjusts the weights to how the hand is moving. See [`fit_filter.py`](test-rig/fit_filter.py). ([`PoseFilter.h`](CustomHeadsetOpenVR/src/Helpers/PoseFilter.h), and [`PoseNudgeSmoother.h`](CustomHeadsetOpenVR/src/Helpers/PoseNudgeSmoother.h) for very quick turns and controllers with other delays)
 - **Jumps.** When a lost controller is found again it glides to the right place instead of snapping there. Only when Pimax's coordinates change after a lost connection, it is there at once, instead of flying through the whole room. ([`PoseJumpSmoother.h`](CustomHeadsetOpenVR/src/Helpers/PoseJumpSmoother.h))
 - **Stopping in mid-air.** Pimax often hands out the same controller pose again although the hand is moving, usually for 4 to 20 ms and sometimes for up to 0.1 s. The hand stopped and then caught up with a step. Now it goes on at its last speed for up to 50 ms. In a 3.7 hour session that took away 9 to 13 % of the shaking left at normal hand speed, and 22 to 38 % of the steps over 1 cm. ([`PosePause.h`](CustomHeadsetOpenVR/src/Helpers/PosePause.h))
 - **Flying away.** Now and then Pimax lets a lost controller drift off by meters. One that leaves arm's reach faster than 1 m/s is held for up to 2 seconds until the cameras find it. ([`PoseReachLimit.h`](CustomHeadsetOpenVR/src/Helpers/PoseReachLimit.h))
@@ -56,23 +56,25 @@ Both controllers, 24 ms ahead, from the 3.7 hour session. The error is the dista
 
 | Hand speed | Error, original | Error, this version | Jitter, original | Jitter, this version |
 |---|---|---|---|---|
-| below 0.05 m/s | 1.4 mm | **1.7 mm** | 1.28 mm | 0.54 mm |
-| 0.05 to 0.3 m/s | 2.7 mm | **3.3 mm** | 2.26 mm | 1.18 mm |
-| 0.3 to 0.8 m/s | 3.7 mm | **4.4 mm** | 2.91 mm | 1.86 mm |
-| 0.8 to 1.6 m/s | 5.3 mm | **6.3 mm** | 3.89 mm | 2.68 mm |
-| above 1.6 m/s | 10.8 mm | **12.1 mm** | 6.16 mm | 5.99 mm |
+| below 0.05 m/s | 1.37 mm | **1.45 mm** | 1.28 mm | 0.55 mm |
+| 0.05 to 0.3 m/s | 2.65 mm | **2.70 mm** | 2.26 mm | 1.19 mm |
+| 0.3 to 0.8 m/s | 3.71 mm | 3.57 mm | 2.91 mm | 1.77 mm |
+| 0.8 to 1.6 m/s | 5.29 mm | 4.92 mm | 3.89 mm | 2.54 mm |
+| above 1.6 m/s | 10.8 mm | 9.5 mm | 6.16 mm | 6.11 mm |
 
 | Turning speed | Error, original | Error, this version | Jitter, original | Jitter, this version |
 |---|---|---|---|---|
-| below 0.3 rad/s | 0.27° | 0.21° | 0.16° | 0.10° |
-| 0.3 to 1 rad/s | 1.3° | 0.6° | 0.48° | 0.34° |
-| 1 to 2 rad/s | 3.0° | 1.1° | 0.88° | 0.64° |
-| 2 to 5 rad/s | 6.6° | 1.6° | 1.43° | 1.07° |
-| above 5 rad/s | 14.9° | 2.6° | 2.52° | 1.90° |
+| below 0.3 rad/s | 0.27° | 0.18° | 0.16° | 0.10° |
+| 0.3 to 1 rad/s | 1.3° | 0.5° | 0.48° | 0.32° |
+| 1 to 2 rad/s | 3.0° | 0.8° | 0.88° | 0.59° |
+| 2 to 5 rad/s | 6.6° | 1.3° | 1.43° | 0.99° |
+| above 5 rad/s | 14.9° | 2.3° | 2.52° | 1.82° |
 
-The bold values are the price of the smoothing: the position is 0.3 to 1.3 mm further off than with the original, in exchange for about a third to more than half of the jitter gone at all but the highest speeds. How much of that trade you want is up to you, see `controllerSmoothing` below. The filter was fitted to this same session. On the two recordings it has never seen it does about as well against the version before it: mostly 5 to 15 % less jitter and up to 29 % less error, except for very quick movement, of which there is little in them.
+The bold values are the only ones that are worse than the original, by less than 0.1 mm. 40 ms ahead none are. Single visible steps matter more than the average jitter: 30 ms ahead, 127,000 of the 1.7 million frames had one of more than 5 mm with the original, now it is 15,000. Of those with more than 1 cm 1,100 are left of 28,000.
 
-Two things it can't do. When Pimax itself has the controller in the wrong place, this driver only softens the way back. And hands that swing quickly and evenly for a long time are predicted about 1 mm worse than by the version before, because people rarely move like that.
+The filter was fitted to this same session. On two recordings that it has never seen, the error 24 ms ahead is between 0.2 mm above and 4.5 mm below the original for hands up to 1.6 m/s, with 29 to 58 % less jitter. In the longer one there are only 40 frames of quicker movement and those are 2 mm worse, in the other one quicker movement is better.
+
+Three things it can't do. What a hand does in the next moments can't be known, so some error and jitter always remains. When Pimax itself has the controller in the wrong place, this driver only softens the way back. And the simulated headset swings its hands in perfect curves, where the version before this filter is about half a millimeter better. In the recordings people don't move like that, and in their longest swings the new filter is 28 to 38 % more accurate than the original.
 
 ### Connection, starting and closing
 
@@ -97,7 +99,7 @@ Two things it can't do. When Pimax itself has the controller in the wrong place,
 - `diagnostic.json` is only written when something in it has changed, not four times a second.
 - Building no longer needs the Pimax SDK in `C:\Program Files`.
 
-The driver needs a little more CPU time than the original, about 2.4 instead of 2.0 % of one core with the simulated headset. Most of the extra work is made up for by asking Pimax less often for things that rarely change, such as the battery level and the IPD, and by a cheaper lock.
+The driver needs a little more CPU time than the original, about 1.9 instead of 1.1 % of one core with the simulated headset. Most of that is the filter. Part of the extra work is made up for by asking Pimax less often for things that rarely change, such as the battery level and the IPD, and by a cheaper lock.
 
 ### New settings
 
@@ -106,7 +108,7 @@ These go into the block of your headset, for example `dreamAirSE`, in `%APPDATA%
 | Setting | Default | |
 |---|---|---|
 | `smoothControllerJumps` | `true` | Everything under "Jitter", "Jumps", "Stopping in mid-air" and "Flying away" above. |
-| `controllerSmoothing` | `1` | How much of the jitter is taken out, from 0 to 1. At 0.8 about a quarter of the lost accuracy is back, for roughly two to three times the jitter in slow hands. At 0.5 it is about two thirds, for three to seven times. These values are from an earlier version of the filter. |
+| `controllerSmoothing` | `1` | How much of the jitter is taken out, from 0 to 1. At 0.8 the position is more accurate than the original at all speeds, for about 10 % more jitter in slow hands. At 0.5 it is about 40 % more. |
 | `usePimaxVelocity` | `false` | Uses Pimax's velocities and turn rates unchanged, like the original. For comparing. |
 | `hiddenArea.lensAngle` | `0` (off) | Games skip everything further than this many degrees from the lens center. Hides 9 % of the image at 48 and 15 % at 46 with my field of view. With `hiddenArea.testMode` you see only the part that would be hidden. |
 

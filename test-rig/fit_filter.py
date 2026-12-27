@@ -4,7 +4,7 @@
 
     python fit_filter.py <session folder> [<header to write>]
 
-The session comes from session_log.cmd and should have a few hours. Needs numpy and scipy, about 8 GB of memory and 3 minutes.
+The session comes from session_log.cmd and should have a few hours. Needs numpy and scipy, about 12 GB of memory and 10 minutes.
 
 Pimax's pose is what the motion sensors say plus corrections by the cameras. Smoothing the corrections over 0.04 s in both
 directions, which only works afterwards, gives a path without jitter and without lag. The filter should show where the device
@@ -15,6 +15,9 @@ one frame to the next, which is the jitter. Large changes count more than their 
 Errors alone would favour a filter that trails behind the movement, because holding back is a safe guess. So the part of the
 error that points along the movement counts extra. The controllers also get some made up movement that is even and smooth, like
 waving, which is rare in normal use and otherwise ends up worse than without the filter.
+
+For the controllers a small neural network then learns how to change these weights by how the last moments went, see AskNetwork()
+in PoseFilter.h. It is trained on what the weights leave over, with the same goals. For the headset it gains nothing.
 
 The delays have to be right, or speeding up looks like a correction. They are how much older the velocities are than the pose,
 the slope of what the velocities don't explain over the change of the velocity.
@@ -33,7 +36,7 @@ FRAME = 7  # rows, about 72 Hz
 AHEAD = np.array([0.012, 0.024, 0.036, 0.048, 0.060])  # seconds, SteamVR asks for about this
 AHEAD_UNIT = 0.04
 SMOOTH = 0.04
-HOLD_TIME = 0.05  # like PoseFilters::holdTime
+HOLD_TIME = 0.035  # like PoseFilters::holdTime
 
 POSE_ROW = np.dtype([("time", "f8"), ("devices", "f4", (3, 14))])
 INPUT_ROW = np.dtype([("position", "f4", 3), ("orientation", "f4", 4), ("velocity", "f4", 3), ("turn", "f4", 3), ("jump", "f4", 3),
@@ -44,8 +47,10 @@ HAND_LAGS = [2, 4, 8, 12, 18, 30, 48, 76, 120, 190, 300], [2, 4, 8, 14, 24, 40, 
 
 # speeds: where the sets of weights belong. calm: how much jitter counts at each of them. large: changes of the error of this
 # size, in usual errors, start to count more. usual: the usual error at some speeds, in units of 1 / scale. held: the size of
-# corrections from which on they are kept back, like PoseFilters::Limits::usual. prompt: how much trailing behind counts at each
-# speed. even: the share of made up movement.
+# corrections from which on they are kept back and by how much it grows with the speed, like usual and usualTime in
+# PoseFilters::Limits. prompt: how much trailing behind counts at each speed. even: the share of made up movement. network: calm
+# and prompt are factors on the ones above, the rest is the same for the network, and the scales are what its inputs are divided
+# by.
 PARTS = {
     "headPosition": dict(devices=["head"], turning=False, delay=0.002, lags=HEAD_LAGS, scale=1000, held=0.01, large=2.5,
                          speeds=[0.006, 0.02, 0.05, 0.12, 0.3, 0.8], calm=[4, 4, 3, 2, 1.3, 1], prompt=[3, 3, 3, 3, 3, 3], even=0,
@@ -55,14 +60,18 @@ PARTS = {
                          speeds=[0.03, 0.1, 0.3, 0.8, 2, 5], calm=[5, 5, 4, 2.5, 1.5, 1], prompt=[1, 2, 4, 5, 5, 5], even=0,
                          usual=([0, 0.05, 0.15, 0.5, 1.5, 4], [0.03, 0.04, 0.08, 0.15, 0.3, 0.6]),
                          comment="Its orientation, in radians."),
-    "handPosition": dict(devices=["left", "right"], turning=False, delay=0.011, lags=HAND_LAGS, scale=1000, held=0.004, large=2,
+    "handPosition": dict(devices=["left", "right"], turning=False, delay=0.011, lags=HAND_LAGS, scale=1000, held=0.004, held_time=0.01, large=2,
                          speeds=[0.012, 0.03, 0.07, 0.16, 0.4, 1, 2.5], calm=[42, 34, 24, 18, 12, 8, 7],
                          prompt=[0.3, 0.3, 2, 5, 5, 2.5, 1], even=0.06,
+                         network=dict(calm=[0.35, 0.35, 0.35, 0.35, 0.55, 0.88, 0.88], prompt=[0.15, 0.15, 0.15, 0.15, 0.24, 0.375, 0.375],
+                                      large=2, even=0.05, speed_scale=0.5, correction_scale=0.003),
                          usual=([0, 0.02, 0.05, 0.15, 0.4, 1, 3], [1.2, 1.3, 1.8, 2.8, 3.6, 4.5, 8]),
                          comment="The position of a controller."),
     "handRotation": dict(devices=["left", "right"], turning=True, delay=0.0105, lags=HAND_LAGS, scale=57.3, held=0.02, large=2,
                          speeds=[0.03, 0.1, 0.3, 0.8, 2, 5, 12], calm=[36, 36, 30, 18, 8, 4, 2],
                          prompt=[0.3, 2, 5, 6, 6, 5, 3], even=0.2,
+                         network=dict(calm=[0.5, 0.5, 0.5, 0.5, 0.61, 0.75, 0.75], prompt=[0.28, 0.28, 0.28, 0.28, 0.34, 0.42, 0.42],
+                                      large=4, even=0.4, speed_scale=2, correction_scale=0.01),
                          usual=([0, 0.05, 0.15, 0.5, 1.5, 4, 10], [0.1, 0.12, 0.2, 0.4, 0.7, 1.2, 2]),
                          comment="Its orientation."),
 }
@@ -128,7 +137,7 @@ class Part:
     """The position or the orientation of one device."""
 
     def __init__(self, time, raw, turning, delay, lags, scale, held, large, speeds, calm, prompt, usual,
-                 made_up=False, **_):
+                 held_time=0, made_up=False, **_):
         self.turning, self.scale, self.large, self.usual = turning, scale, large, usual
         self.calm, self.prompt = calm, [0] * len(speeds) if made_up else prompt
         self.lags = [[lag // 2 for lag in some] for some in lags]
@@ -160,17 +169,18 @@ class Part:
         self.speed = np.linalg.norm(velocity, axis=1)
         self.recent = recent_highest(self.speed)
 
-        shown = 1 / (1 + (np.linalg.norm(steps, axis=1)[:, None] / held) ** 2)
+        shown = (1 / (1 + (np.linalg.norm(steps, axis=1) / (held + held_time * self.recent)) ** 2))[:, None]
         self.corrected = np.cumsum(steps * shown, 0)
         pull = 2 / HOLD_TIME
         keep = np.exp(-pull * STEP)
         self.held = -lfilter([1, (pull * STEP - 1) * keep], [1, -2 * keep, keep * keep], steps * (1 - shown), axis=0)
 
-        rows = np.arange(700, len(time) - 100, FRAME * 2)
+        rows = np.arange(700, len(time) - 100, FRAME)
         usable = ~unusable
         if made_up:
             usable[:], usable[-400:] = True, False
-        self.rows = rows[usable[rows] & usable[rows - FRAME] & usable[rows - 150]]
+        self.all_rows = rows[usable[rows] & usable[rows - FRAME] & usable[rows - 150]]
+        self.rows = self.all_rows[(self.all_rows - 700) % (FRAME * 2) == 0]
 
     def sets(self, rows):
         """How much each set of weights counts."""
@@ -182,14 +192,19 @@ class Part:
         sets[np.arange(len(rows)), k + 1] = share
         return sets
 
-    def terms(self, rows):
-        """What the filter adds up: one row for each axis, one column for each weight."""
+    def plain_terms(self, rows):
+        """What the weights are for: rows, axes, terms."""
         terms = [self.corrected[rows] - self.corrected[rows - lag] for lag in self.lags[0]]
         if self.turning:
             back = inverse(self.orientation[rows])
             terms = [rotate(back, term) for term in terms]
         terms += [(self.velocity[rows] - self.velocity[rows - lag]) * 0.01 for lag in self.lags[1]]
         terms = np.stack(terms + [self.velocity[rows] * 0.01], -1).astype("f4")
+        return terms
+
+    def terms(self, rows):
+        """What the filter adds up: one row for each axis, one column for each weight."""
+        terms = self.plain_terms(rows)
         return (terms[:, :, None, :] * self.sets(rows)[:, None, :, None]).reshape(len(rows) * 3, -1)
 
     def wanted(self, rows):
@@ -245,6 +260,122 @@ class Part:
             if square[k] > 0:
                 sums[0] += 2 * self.prompt[k] * np.outer(x_sum[k], x_sum[k]) / square[k]
                 sums[1] += 2 * self.prompt[k] * np.outer(x_sum[k], y_sum[k]) / square[k]
+
+
+def network_inputs(part, rows, speed_scale, correction_scale):
+    """The same as in AskNetwork()."""
+    size = lambda x: np.linalg.norm(x, axis=1)
+    now = part.velocity[rows]
+    before = lambda ms: part.velocity[rows - ms // 2]
+    inputs = [np.log(size(before(ms)) / speed_scale + 0.04) for ms in (0, 20, 50, 120, 250)]
+    inputs.append(np.log(part.recent[rows] / speed_scale + 0.04))
+    inputs += [np.log(size(now - before(ms)) / speed_scale + 0.04) for ms in (8, 24, 60)]
+    for a, b in ((0, 6), (6, 12), (12, 20), (20, 30), (30, 42), (42, 56), (0, 60), (60, 190)):
+        inputs.append(np.log(size(part.corrected[rows - a // 2] - part.corrected[rows - b // 2]) / correction_scale + 0.1))
+    for ms in (24, 60):
+        change = now - before(ms)
+        inputs.append((now * change).sum(1) / (size(now) * size(change) + 0.01 * speed_scale ** 2))
+    return np.stack(inputs, 1).astype("f4")
+
+
+def leftovers(parts, weights, settings, every_row):
+    """What the network is trained on: for each sample and the frame before the terms, the inputs and what the weights leave."""
+    options = settings["network"]
+    ahead = np.stack([np.ones(len(AHEAD)), AHEAD / AHEAD_UNIT], 1)
+    result = []
+    for part in parts:
+        for rows in np.array_split(part.all_rows if every_row else part.rows, 8):
+            sample = []
+            for some in (rows, rows - FRAME):
+                left = part.wanted(some) - part.terms(some) @ weights.T @ ahead.T
+                sample += [part.plain_terms(some).transpose(0, 2, 1), network_inputs(part, some, options["speed_scale"], options["correction_scale"]),
+                           (left * part.scale).reshape(-1, 3, len(AHEAD)).transpose(0, 2, 1).astype("f4")]
+            a, b = part.path[rows + 10], part.path[rows + 20]
+            velocity = (to_vector(multiply(inverse(a), b)) if part.turning else b - a) / (10 * STEP)
+            usual = 1 / np.interp(part.speed[rows], *part.usual)
+            sample += [velocity.astype("f4"), usual.astype("f4"), part.sets(rows)]
+            fine = ~((np.abs(sample[2]) * usual[:, None, None] > 20).any((1, 2)) | (np.abs(sample[5]) * usual[:, None, None] > 20).any((1, 2)))
+            result.append([values[fine] for values in sample])
+    return [np.concatenate(values) for values in zip(*result)]
+
+
+def train(parts, even_parts, weights, settings, hidden=32, epochs=24, batch=4096):
+    """A network with two layers that adds to the weights. Plain numpy, trained with Adam."""
+    options = settings["network"]
+    random = np.random.default_rng(0)
+    data = leftovers(parts, weights, settings, True)
+    data.append(np.ones(len(data[0]), "f4"))
+    extra = leftovers(even_parts[:1], weights, settings, False)
+    chosen = random.choice(len(extra[0]), int(len(data[0]) * 0.06))
+    extra = [values[chosen] for values in extra] + [np.full(len(chosen), options["even"] / 0.06, "f4")]
+    terms, inputs, left, terms_before, inputs_before, left_before, velocity, usual, sets, count_as = (
+        np.concatenate(values) for values in zip(data, extra))
+    usual = (usual * np.sqrt(count_as)).astype("f4")
+    calm = sets @ (np.array(settings["calm"]) * options["calm"]).astype("f4")
+    prompt = (np.array(settings["prompt"]) * options["prompt"]).astype("f4")
+    # Terms of about the same size are easier to learn.
+    kinds = len(settings["lags"][0]), len(settings["lags"][1]) + 1
+    size = np.repeat([options["correction_scale"], options["speed_scale"] * 0.01], kinds).astype("f4")
+    terms, terms_before = terms / size[:, None], terms_before / size[:, None]
+    mean, scale = inputs.mean(0), 1 / (inputs.std(0) + 1e-3)
+    inputs, inputs_before = (np.clip((x - mean) * scale, -4, 4) for x in (inputs, inputs_before))
+
+    count, amount = terms.shape[1], len(terms)
+    layer = lambda a, b: (random.normal(size=(a, b)) / np.sqrt(a)).astype("f4")
+    values = [layer(inputs.shape[1], hidden), np.zeros(hidden, "f4"), layer(hidden, hidden), np.zeros(hidden, "f4"),
+              np.zeros((hidden, 2 * count), "f4"), np.zeros(2 * count, "f4")]
+    first_moment, second_moment = [np.zeros_like(v) for v in values], [np.zeros_like(v) for v in values]
+    ahead = np.stack([np.ones(len(AHEAD)), AHEAD / AHEAD_UNIT], 1).astype("f4")
+    total, step = epochs * (amount // batch), 0
+    for _ in range(epochs):
+        order = random.permutation(amount)
+        for start in range(0, total // epochs * batch, batch):
+            some = np.sort(order[start:start + batch])
+            x, t = np.concatenate([inputs[some], inputs_before[some]]), np.concatenate([terms[some], terms_before[some]])
+            one = np.tanh(x @ values[0] + values[1])
+            two = np.tanh(one @ values[2] + values[3])
+            change = (two @ values[4] + values[5]).reshape(-1, 2, count)
+            error = np.einsum("ap,npx->nax", ahead, np.einsum("npk,nkx->npx", change, t, optimize=True))
+            error -= np.concatenate([left[some], left_before[some]])
+            error, jitter = error[:batch], error[:batch] - error[batch:]
+
+            square = (usual[some] ** 2)[:, None, None]
+            large = np.sqrt((jitter ** 2).sum((1, 2)) / len(AHEAD)) * usual[some] / options["large"]
+            to_jitter = jitter * square * (calm[some] * np.minimum(0.5 + large ** 2, 36))[:, None, None]
+            share = sets[some] * (usual[some] ** 2)[:, None]
+            along = (share * (error.mean(1) * velocity[some]).sum(1)[:, None]).sum(0)
+            along /= (share * (velocity[some] ** 2).sum(1)[:, None]).sum(0) + 1e-9
+            trailing = (share * 2 * prompt * along).sum(1)[:, None] * velocity[some]
+            slope = np.concatenate([error * square + to_jitter + trailing[:, None], -to_jitter])
+            slope = (np.einsum("ap,nax->npx", ahead, slope) * (2 / batch)).astype("f4")
+
+            to_change = np.einsum("npx,nkx->npk", slope, t, optimize=True).reshape(len(t), -1)
+            to_two = (to_change @ values[4].T) * (1 - two * two)
+            to_one = (to_two @ values[2].T) * (1 - one * one)
+            slopes = [x.T @ to_one, to_one.sum(0), one.T @ to_two, to_two.sum(0), two.T @ to_change, to_change.sum(0)]
+            limit = min(1, 20 / np.sqrt(sum((v ** 2).sum() for v in slopes)))
+            step += 1
+            rate = 0.003 * min(1, step / 200) * (1 + np.cos(np.pi * step / total)) / 2
+            for value, slope, a, b in zip(values, slopes, first_moment, second_moment):
+                a += 0.1 * (slope * limit - a)
+                b += 0.001 * ((slope * limit) ** 2 - b)
+                value -= (rate * (a / (1 - 0.9 ** step) / (np.sqrt(b / (1 - 0.999 ** step)) + 1e-8) + 1e-5 * value)).astype("f4")
+
+    # Back to the units of the driver.
+    units = np.repeat([1, 0.01], kinds) / size / settings["scale"]
+    changes = values[4].reshape(hidden, 2, count) * units
+    biases = values[5].reshape(2, count) * units
+    changes[:, 1] /= AHEAD_UNIT
+    biases[1] /= AHEAD_UNIT
+    return [mean, scale, values[0].T, values[1], values[2].T, values[3], changes[:, 0].T, biases[0], changes[:, 1].T, biases[1]]
+
+
+def write_network(name, network, settings):
+    line = lambda values: "{ " + ", ".join("%.5g" % v for v in values) + " }"
+    block = lambda values: line(values) if values.ndim == 1 else "{\n" + "".join("\t\t" + line(v) + ",\n" for v in values) + "\t}"
+    options = settings["network"]
+    return (f"inline constexpr PoseFilterNetwork<{len(network[0])}, {len(network[3])}, {len(network[7])}> {name}Network = {{\n"
+            f"\t{options['speed_scale']},\n\t{options['correction_scale']},\n" + "".join("\t" + block(v) + ",\n" for v in network) + "};\n")
 
 
 def make_up(path):
@@ -336,14 +467,17 @@ def main():
         even_time = np.fromfile(even / "poses.bin", POSE_ROW)["time"]
         for source, target in ((session.resolve(), real), (even / "poses.bin", even)):
             subprocess.run([str(HERE / "filter_input.cmd"), str(source), str(target)], check=True, shell=True)
-        blocks = []
+        blocks, networks = [], []
         for name, settings in PARTS.items():
             read = lambda where, device: np.fromfile(where / (device + ".bin"), INPUT_ROW)
             parts = [Part(time, read(real, device), **settings) for device in settings["devices"]]
             even_parts = [Part(even_time, read(even, device), made_up=True, **settings) for device in settings["devices"]]
             print(name, "from", sum(len(p.rows) for p in parts), "samples", flush=True)
-            blocks.append(write(name, parts[0], fit(parts, even_parts, settings["even"]), settings))
-    header.write_text(text + "\n".join(blocks))
+            weights = fit(parts, even_parts, settings["even"])
+            blocks.append(write(name, parts[0], weights, settings))
+            if "network" in settings:
+                networks.append(write_network(name, train(parts, even_parts, weights, settings), settings))
+    header.write_text(text + "\n".join(blocks + networks))
 
 
 if __name__ == "__main__":

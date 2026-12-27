@@ -101,7 +101,7 @@ static void FilterHead(vr::DriverPose_t& pose, const pvrPoseStatef& state, const
 		input.turnRate[i] = turnRate.current[i];
 	}
 	const bool isTracked = (state.StatusFlags & pvrStatus_PositionTracked) != 0;
-	filter.Update(input, isTracked && poseVelocity.ReportsVelocity() && turnRate.sensorShare == 1);
+	filter.Update(input, isTracked && poseVelocity.ReportsVelocity(), isTracked && turnRate.sensorShare == 1);
 	const double share = filter.share, turnShare = filter.turnShare;
 	for (int i = 0; i < 3; i++) {
 		pose.vecPosition[i] += filter.offset[i] * share;
@@ -526,11 +526,10 @@ private:
 		std::copy_n(input.turnRate, 3, sample.turnRate);
 		std::copy_n(input.jump, 3, sample.jump);
 		sample.rotationJumped = input.rotationJumped;
-		handFilter.Update(sample, poseVelocity.ReportsVelocity() && turnRate.sensorShare == 1 && nudgeSmoother.KnowsDelay() &&
-			HandFilter::Fits(nudgeSmoother.Delay()));
+		const bool fits = poseVelocity.ReportsVelocity() && nudgeSmoother.KnowsDelay() && HandFilter::Fits(nudgeSmoother.Delay());
+		handFilter.Update(sample, fits, fits && turnRate.sensorShare == 1);
 
-		// The other filter works with less. It is there until this one can be used, for controllers that it doesn't fit and for
-		// very quick movement.
+		// The other filter works with less. It is there until this one can be used and for controllers that it doesn't fit.
 		const double share = handFilter.share, turnShare = handFilter.turnShare;
 		const auto mix = [](double without, double with, double share) { return without + (with - without) * share; };
 		double offset[3], turn[3];

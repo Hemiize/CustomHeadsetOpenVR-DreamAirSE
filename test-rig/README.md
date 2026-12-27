@@ -4,7 +4,7 @@ Everything here needs Windows and Visual Studio 2022 or its Build Tools with C++
 
 ## Filters on their own
 
-`smoother_test.cmd`, `turn_test.cmd`, `offset_test.cmd`, `nudge_test.cmd`, `reach_test.cmd`, `blind_test.cmd`, `origin_test.cmd` and `mask_test.cmd` compile the driver's headers into a small program and check them on made-up movement. SteamVR isn't needed.
+`smoother_test.cmd`, `turn_test.cmd`, `offset_test.cmd`, `nudge_test.cmd`, `reach_test.cmd`, `origin_test.cmd` and `mask_test.cmd` compile the driver's headers into a small program and check them on made-up movement. SteamVR isn't needed.
 
 Some also replay recordings of a real headset and skip that part if the file is missing. The recordings show how a person moves, so they are not in the repository. To make your own, start Pimax's software, put the headset on and run:
 
@@ -12,7 +12,7 @@ Some also replay recordings of a real headset and skip that part if the file is 
 record.cmd recording-dream-air-se.txt 60
 ```
 
-`replay.cmd` prints how far off the prediction is on that recording: without prediction, with Pimax's values as in the original driver, and with this driver. The limits in `nudge_test` and `blind_test` were set on my recording, so yours may miss one without anything being wrong. `turn_test` uses a recording attached to [issue #150](https://github.com/sboys3/CustomHeadsetOpenVR/issues/150), saved as `recording-crystal-og.txt`.
+`replay.cmd` prints how far off the prediction is on that recording: without prediction, with Pimax's values as in the original driver, and with this driver. The limits in `nudge_test` were set on my recording, so yours may miss one without anything being wrong. `turn_test` uses a recording attached to [issue #150](https://github.com/sboys3/CustomHeadsetOpenVR/issues/150), saved as `recording-crystal-og.txt`.
 
 `origin_test.cmd real` checks with Pimax's service and the real headset whether the playspace would survive a lost connection. Close SteamVR and leave the headset lying still.
 
@@ -22,9 +22,9 @@ record.cmd recording-dream-air-se.txt 60
 session_log.cmd <folder>
 ```
 
-Start it before or while playing. It ends when SteamVR closes and writes everything into a new folder with the date: the poses Pimax reports, the poses SteamVR shows, the timing of every frame, events, battery and CPU load. Pressing both sticks for a second sets a marker, for moments you want to look at later. It takes about 3 % of one core and 1.2 GB per hour. It only reads.
+Start it before or while playing. It ends when SteamVR closes and writes everything into a new folder with the date: the poses Pimax reports, the poses SteamVR shows, the timing of every frame, events, battery and CPU load. Pressing both sticks for a second sets a marker, for moments you want to look at later. It takes about 3 % of one core and 0.45 GB per hour, and ends by itself when less than 8 GB are free. It only reads.
 
-At the end `session_report.py` turns that into `report.md`: frame rates, how far off the controllers were each time Pimax's tracking jumped, with and without this driver's corrections, and what happened before each marker. You can also run it on a session that is still going. Like the recordings, the logs show how you move, so think before you share them.
+At the end `session_report.py` turns that into `report.md`: frame rates, how far off the controllers were each time Pimax's tracking jumped, with and without this driver's corrections, and what happened before each marker. You can also run it on a session that is still going. `session_report.py <folder> text <file> <from> <seconds>` writes a part of the session in the format of `record.cmd`, for the tests above. Like the recordings, the logs show how you move, so think before you share them.
 
 ## The whole driver
 
@@ -43,6 +43,7 @@ This starts SteamVR's server with a copy of the driver, in which the name of Pim
 | `MOCK_AGE=11` | Velocities are this many ms older than the pose. |
 | `MOCK_GLITCH=1`, `2` | Controller tracking glitches and snaps back. |
 | `MOCK_LOST=1`, `MOCK_RUNAWAY=1` | A controller loses tracking, or flies away. |
+| `MOCK_FAR=1` | The controllers are 11 m away in other coordinates for 2 of every 8 s. |
 | `MOCK_BLIND=1` | The cameras lose the controllers and the sensors let them drift for half a second. |
 | `MOCK_OFF=1` | A controller is switched off and on. |
 | `MOCK_OUT=12`, `MOCK_DROP=s` | The connection to the runtime drops. |

@@ -100,13 +100,17 @@ private:
 	static constexpr double longestHold = 2; // seconds
 	static constexpr double stopTime = 0.04;
 	static constexpr double glideTime = 0.08; // as in PoseJumpSmoother
+	static constexpr double farthestGlide = 3; // meters
 	static constexpr double logInterval = 60;
 
-	// Glides from where it was held to position.
+	// Glides from where it was held to position, unless the coordinates have changed, see PoseJumpSmoother.
 	void Return(const double (&position)[3]) {
 		for (int i = 0; i < 3; i++) {
 			offset[i] = held[i] - position[i];
 			rate[i] = 0;
+		}
+		if (std::hypot(std::hypot(offset[0], offset[1]), offset[2]) > farthestGlide) {
+			offset[0] = offset[1] = offset[2] = 0;
 		}
 	}
 

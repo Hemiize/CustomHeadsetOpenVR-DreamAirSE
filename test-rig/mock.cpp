@@ -77,6 +77,8 @@ static pvrPoseStatef State(int d, double t) {
 	// MOCK_RUNAWAY=1: every 4 s the hands fly off at 2.5 m/s for 0.8 s, stay out there and are found again 0.4 s later
 	static const bool runs = Env("MOCK_RUNAWAY") > 0; const double away = fmod(asked, 4.0) - 2.0;
 	if (d && runs && away >= 0 && away < 1.2) { const double distance = 2.5 * (std::min)(away, 0.8), speed = away < 0.8 ? 2.5 : 0; const float side = d == 1 ? -1.f : 1.f; s.ThePose.Position.x += side * (float)distance; s.LinearVelocity.x += side * (float)speed; }
+	// MOCK_FAR=1: for the last 2 of every 8 s the controllers are in other coordinates, 11 m away, as after a restart of Pimax's service
+	static const bool far_ = Env("MOCK_FAR") > 0; if (d && far_ && fmod(asked, 8.0) > 6) { s.ThePose.Position.x += 9; s.ThePose.Position.z -= 6.3f; }
 	// MOCK_BLIND=1: every 4 s the cameras lose the hands for 1.4 s. The sensors move them on for half a second, at first right and then at 0.4 m/s to the side, and stop. Without the noise that stands for camera corrections.
 	static const bool blind = Env("MOCK_BLIND") > 0; const double lost = fmod(asked, 4.0) - 2.0;
 	if (d && blind && lost >= 0 && lost < 1.4) { const double from = asked - lost, on = (std::min)(lost, 0.5); Pose x = Truth(d, from - 0.002), y = Truth(d, from + 0.002), z = Truth(d, from); const V3 u = { (y.p.x - x.p.x) / 0.004 + (d == 1 ? -0.4 : 0.4), (y.p.y - x.p.y) / 0.004, (y.p.z - x.p.z) / 0.004 };

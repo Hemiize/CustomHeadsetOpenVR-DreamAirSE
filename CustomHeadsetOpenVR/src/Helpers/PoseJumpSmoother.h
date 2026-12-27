@@ -39,7 +39,13 @@ public:
 			// The runtime may update slower than this is called, so count from the last change. After a longer pause it is a
 			// frozen pose being corrected, however far the hand could have turned in the meantime.
 			rotationJumped = turned > jumpAngle + jumpTurnRate * (std::min)(time - lastChange, 0.015);
-			if (distance > 0 || rotationJumped) {
+			if (distance > farthestJump) {
+				// After a lost connection Pimax finds its room map again and the controllers get other coordinates. Gliding there
+				// would lead through the whole room.
+				offsetPosition = positionRate = offsetTurn = turnRate = XMVectorZero();
+				rotationJumped = true;
+				DriverLog("The coordinates of %s have changed by %.1f m", name, distance);
+			} else if (distance > 0 || rotationJumped) {
 				offsetPosition = XMVectorSubtract(offsetPosition, XMVectorSet((float)jump[0], (float)jump[1], (float)jump[2], 0));
 				// Continue from the rotation that was shown last: shown = offset * tracked.
 				const XMVECTOR shown = XMQuaternionMultiply(lastRotation, ToRotation(offsetTurn));
@@ -71,6 +77,7 @@ public:
 
 private:
 	static constexpr float glideTime = 0.08f;
+	static constexpr double farthestJump = 3; // meters, no lost controller was ever found so far away
 	static constexpr double jumpAngle = 0.09; // 5 degrees
 	static constexpr double jumpTurnRate = 45; // about 2600 degrees per second
 	static constexpr double logInterval = 60;

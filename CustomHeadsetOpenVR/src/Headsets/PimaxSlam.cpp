@@ -7,7 +7,6 @@
 #include "../Helpers/PimaxCamera.h"
 #include "../Helpers/PimaxHandTracking.h"
 #include "../Helpers/MiscHelper.h"
-#include "../Helpers/PoseBlindReturn.h"
 #include "../Helpers/PoseJumpSmoother.h"
 #include "../Helpers/PoseNudgeSmoother.h"
 #include "../Helpers/PoseOrigin.h"
@@ -67,7 +66,7 @@ static void SetPoseVelocity(vr::DriverPose_t& pose, const pvrPoseStatef& state, 
 class PimaxCrystalControllerDriver : public vr::ITrackedDeviceServerDriver {
 public:
 	PimaxCrystalControllerDriver(vr::ETrackedControllerRole role) :
-		role(role), poseVelocity(Name(role)), turnRate(Name(role)), jumpSmoother(Name(role)), blindReturn(Name(role)), reachLimit(Name(role)) {
+		role(role), poseVelocity(Name(role)), turnRate(Name(role)), jumpSmoother(Name(role)), reachLimit(Name(role)) {
 	}
 
 	vr::EVRInitError Activate(uint32_t unObjectId) override {
@@ -345,7 +344,6 @@ public:
 				turnRate.Reset();
 				jumpSmoother.Reset();
 				nudgeSmoother.Reset();
-				blindReturn.Reset();
 				reachLimit.Reset();
 			}
 
@@ -373,12 +371,10 @@ public:
 					pose.qRotation.y = DirectX::XMVectorGetY(smoothRotation);
 					pose.qRotation.z = DirectX::XMVectorGetZ(smoothRotation);
 					pose.qRotation.w = DirectX::XMVectorGetW(smoothRotation);
-					ReturnFromBlind(pose, poseState);
 					LimitReach(pose, poseState, headState, pvrNow);
 				} else {
 					jumpSmoother.Reset();
 					nudgeSmoother.Reset();
-					blindReturn.Reset();
 					reachLimit.Reset();
 				}
 
@@ -409,7 +405,6 @@ public:
 		turnRate.Reset();
 		jumpSmoother.Reset();
 		nudgeSmoother.Reset();
-		blindReturn.Reset();
 		reachLimit.Reset();
 		pose.result = vr::TrackingResult_Running_OutOfRange;
 		vr::VRServerDriverHost()->TrackedDevicePoseUpdated(deviceIndex, pose, sizeof(pose));
@@ -470,12 +465,6 @@ private:
 		}
 	}
 
-	void ReturnFromBlind(vr::DriverPose_t& pose, const pvrPoseStatef& state) {
-		const pvrVector3f &tracked = state.ThePose.Position, &moving = state.LinearVelocity;
-		blindReturn.Update(state.TimeInSeconds, { tracked.x, tracked.y, tracked.z }, { moving.x, moving.y, moving.z },
-			pose.vecPosition, pose.vecVelocity);
-	}
-
 	void LimitReach(vr::DriverPose_t& pose, const pvrPoseStatef& state, const pvrPoseStatef& headState, double pvrNow) {
 		// Without the place of the head there is no telling what is out of reach.
 		if (!(headState.StatusFlags & pvrStatus_PositionTracked)) {
@@ -524,7 +513,6 @@ private:
 	PoseTurnRate turnRate;
 	PoseJumpSmoother jumpSmoother;
 	PoseNudgeSmoother nudgeSmoother;
-	PoseBlindReturn blindReturn;
 	PoseReachLimit reachLimit;
 	bool loggedDelay = false;
 

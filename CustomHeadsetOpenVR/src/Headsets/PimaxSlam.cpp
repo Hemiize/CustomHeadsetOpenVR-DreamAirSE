@@ -7,6 +7,7 @@
 #include "../Helpers/PimaxCamera.h"
 #include "../Helpers/PimaxHandTracking.h"
 #include "../Helpers/MiscHelper.h"
+#include "../Helpers/PoseFilter.h"
 #include "../Helpers/PoseJumpSmoother.h"
 #include "../Helpers/PoseNudgeSmoother.h"
 #include "../Helpers/PoseOrigin.h"
@@ -40,7 +41,7 @@ static PoseOrigin s_origin;
 
 // Fills in the velocities of a pose. velocityOffset is optional.
 static void SetPoseVelocity(vr::DriverPose_t& pose, const pvrPoseStatef& state, double pvrNow, PoseVelocity& poseVelocity,
-	PoseTurnRate& turnRate, PoseVelocityOffset* velocityOffset = nullptr) {
+	PoseTurnRate& turnRate, PoseVelocityOffset* velocityOffset = nullptr, float (*correctedVelocity)[3] = nullptr) {
 	const bool usePimaxVelocity = s_usePimaxVelocity;
 	const float orientation[4] = {
 		state.ThePose.Orientation.x, state.ThePose.Orientation.y, state.ThePose.Orientation.z, state.ThePose.Orientation.w };
@@ -56,11 +57,58 @@ static void SetPoseVelocity(vr::DriverPose_t& pose, const pvrPoseStatef& state, 
 	if (velocityOffset) {
 		velocityOffset->Update(state.TimeInSeconds, position, orientation, turnRate.current, corrected);
 	}
+	if (correctedVelocity) {
+		std::copy_n(corrected, 3, *correctedVelocity);
+	}
 	// Also follow a position that is only a guess, so that the correction is noticed once it is tracked again.
 	poseVelocity.Update(state.TimeInSeconds, pvrNow, position, corrected);
 	for (int i = 0; i < 3; i++) {
 		pose.vecVelocity[i] = usePimaxVelocity ? reported[i] : poseVelocity.prediction[i];
 	}
+}
+
+// Turns the orientation by a rotation vector in room axes.
+static void TurnPose(vr::DriverPose_t& pose, const double (&turn)[3], double share) {
+	const double x = turn[0] * share / 2, y = turn[1] * share / 2, z = turn[2] * share / 2;
+	const double half = std::sqrt(x * x + y * y + z * z), scale = half > 1e-9 ? std::sin(half) / half : 1, w = std::cos(half);
+	const vr::HmdQuaternion_t q = pose.qRotation, t = { w, x * scale, y * scale, z * scale };
+	pose.qRotation.w = t.w * q.w - t.x * q.x - t.y * q.y - t.z * q.z;
+	pose.qRotation.x = t.w * q.x + t.x * q.w + t.y * q.z - t.z * q.y;
+	pose.qRotation.y = t.w * q.y - t.x * q.z + t.y * q.w + t.z * q.x;
+	pose.qRotation.z = t.w * q.z + t.x * q.y - t.y * q.x + t.z * q.w;
+}
+
+// Call after the velocities have been updated for the same state. velocity is the one that belongs to the position.
+static void FilterHead(vr::DriverPose_t& pose, const pvrPoseStatef& state, const float (&velocity)[3], const PoseVelocity& poseVelocity,
+	const PoseTurnRate& turnRate, HeadFilter& filter) {
+	if (s_usePimaxVelocity) {
+		filter.Reset();
+		return;
+	}
+	HeadFilter::Input input = {};
+	input.time = state.TimeInSeconds;
+	const vr::HmdQuaternion_t& q = pose.qRotation;
+	const double length = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+	if (!(length > 0.5)) {
+		filter.Reset();
+		return;
+	}
+	const double orientation[4] = { q.x / length, q.y / length, q.z / length, q.w / length };
+	std::copy_n(orientation, 4, input.orientation);
+	for (int i = 0; i < 3; i++) {
+		input.position[i] = pose.vecPosition[i];
+		input.velocity[i] = velocity[i];
+		input.turnRate[i] = turnRate.current[i];
+	}
+	const bool isTracked = (state.StatusFlags & pvrStatus_PositionTracked) != 0;
+	filter.Update(input, isTracked && poseVelocity.ReportsVelocity() && turnRate.sensorShare == 1);
+	const double share = filter.share, turnShare = filter.turnShare;
+	for (int i = 0; i < 3; i++) {
+		pose.vecPosition[i] += filter.offset[i] * share;
+		pose.vecVelocity[i] += (filter.velocity[i] - pose.vecVelocity[i]) * share;
+		pose.vecAngularVelocity[i] += (filter.turnRate[i] - pose.vecAngularVelocity[i]) * turnShare;
+	}
+	TurnPose(pose, filter.turnOffset, turnShare);
 }
 
 // A driver for Pimax Crystal controllers.
@@ -345,6 +393,7 @@ public:
 				turnRate.Reset();
 				jumpSmoother.Reset();
 				nudgeSmoother.Reset();
+				handFilter.Reset();
 				reachLimit.Reset();
 				posePause.Reset();
 			}
@@ -378,6 +427,7 @@ public:
 				} else {
 					jumpSmoother.Reset();
 					nudgeSmoother.Reset();
+					handFilter.Reset();
 					reachLimit.Reset();
 				}
 
@@ -408,6 +458,7 @@ public:
 		turnRate.Reset();
 		jumpSmoother.Reset();
 		nudgeSmoother.Reset();
+		handFilter.Reset();
 		reachLimit.Reset();
 		posePause.Reset();
 		pose.result = vr::TrackingResult_Running_OutOfRange;
@@ -467,8 +518,26 @@ private:
 			DriverLog("The velocities of %s are %.1f ms older than its pose", Name(role), nudgeSmoother.Delay() * 1000);
 		}
 
-		const double(&offset)[3] = nudgeSmoother.PositionOffset();
-		const double(&turn)[3] = nudgeSmoother.RotationOffset();
+		HandFilter::Input sample = {};
+		sample.time = input.time;
+		std::copy_n(input.position, 3, sample.position);
+		std::copy_n(input.orientation, 4, sample.orientation);
+		std::copy_n(input.velocity, 3, sample.velocity);
+		std::copy_n(input.turnRate, 3, sample.turnRate);
+		std::copy_n(input.jump, 3, sample.jump);
+		sample.rotationJumped = input.rotationJumped;
+		handFilter.Update(sample, poseVelocity.ReportsVelocity() && turnRate.sensorShare == 1 && nudgeSmoother.KnowsDelay() &&
+			HandFilter::Fits(nudgeSmoother.Delay()));
+
+		// The other filter works with less. It is there until this one can be used, for controllers that it doesn't fit and for
+		// very quick movement.
+		const double share = handFilter.share, turnShare = handFilter.turnShare;
+		const auto mix = [](double without, double with, double share) { return without + (with - without) * share; };
+		double offset[3], turn[3];
+		for (int i = 0; i < 3; i++) {
+			offset[i] = mix(nudgeSmoother.PositionOffset()[i], handFilter.offset[i], share);
+			turn[i] = mix(nudgeSmoother.RotationOffset()[i], handFilter.turnOffset[i], turnShare);
+		}
 		const float strength = (float)s_controllerSmoothing.load();
 		position = XMVectorAdd(position, XMVectorScale(XMVectorSet((float)offset[0], (float)offset[1], (float)offset[2], 0), strength));
 		const XMVECTOR turnVector = XMVectorScale(XMVectorSet((float)turn[0], (float)turn[1], (float)turn[2], 0), strength);
@@ -478,8 +547,10 @@ private:
 		}
 		if (!s_usePimaxVelocity) {
 			for (int i = 0; i < 3; i++) {
-				pose.vecVelocity[i] = poseVelocity.ReportsVelocity() ? nudgeSmoother.velocity[i] : pose.vecVelocity[i];
-				pose.vecAngularVelocity[i] = nudgeSmoother.turnRate[i];
+				if (poseVelocity.ReportsVelocity()) {
+					pose.vecVelocity[i] = mix(nudgeSmoother.velocity[i], handFilter.velocity[i], share);
+				}
+				pose.vecAngularVelocity[i] = mix(nudgeSmoother.turnRate[i], handFilter.turnRate[i], turnShare);
 			}
 		}
 	}
@@ -532,6 +603,7 @@ private:
 	PoseTurnRate turnRate;
 	PoseJumpSmoother jumpSmoother;
 	PoseNudgeSmoother nudgeSmoother;
+	HandFilter handFilter;
 	PoseReachLimit reachLimit;
 	PosePause posePause;
 	bool loggedDelay = false;
@@ -937,6 +1009,7 @@ void PimaxSlamDriver::PvrTrackingThread() {
 	PoseVelocity poseVelocity("the headset", PoseVelocity::head);
 	PoseTurnRate turnRate("the headset");
 	PoseVelocityOffset velocityOffset;
+	HeadFilter headFilter;
 
 	while (true) {
 		WaitForSingleObject(timer, 100);
@@ -1001,7 +1074,9 @@ void PimaxSlamDriver::PvrTrackingThread() {
 				pose.qRotation.z = trackingState.HeadPose.ThePose.Orientation.z;
 				pose.qRotation.w = trackingState.HeadPose.ThePose.Orientation.w;
 
-				SetPoseVelocity(pose, trackingState.HeadPose, pvrNow, poseVelocity, turnRate, &velocityOffset);
+				float velocity[3];
+				SetPoseVelocity(pose, trackingState.HeadPose, pvrNow, poseVelocity, turnRate, &velocityOffset, &velocity);
+				FilterHead(pose, trackingState.HeadPose, velocity, poseVelocity, turnRate, headFilter);
 
 				pose.poseTimeOffset = trackingState.HeadPose.TimeInSeconds - pvrNow;
 				s_origin.Apply(pose);

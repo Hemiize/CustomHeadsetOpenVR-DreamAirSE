@@ -4,7 +4,7 @@ Everything here needs Windows and Visual Studio 2022 or its Build Tools with C++
 
 ## Filters on their own
 
-`smoother_test.cmd`, `turn_test.cmd`, `offset_test.cmd`, `nudge_test.cmd`, `reach_test.cmd`, `pause_test.cmd`, `origin_test.cmd` and `mask_test.cmd` compile the driver's headers into a small program and check them on made-up movement. SteamVR isn't needed.
+`smoother_test.cmd`, `turn_test.cmd`, `offset_test.cmd`, `nudge_test.cmd`, `reach_test.cmd`, `pause_test.cmd`, `origin_test.cmd`, `mask_test.cmd` and `filter_test.cmd` compile the driver's headers into a small program and check them on made-up movement. SteamVR isn't needed.
 
 Some also replay recordings of a real headset and skip that part if the file is missing. The recordings show how a person moves, so they are not in the repository. To make your own, start Pimax's software, put the headset on and run:
 
@@ -25,6 +25,14 @@ session_log.cmd <folder>
 Start it before or while playing. It ends when SteamVR closes and writes everything into a new folder with the date: the poses Pimax reports, the poses SteamVR shows, the timing of every frame, events, battery and CPU load. Pressing both sticks for a second sets a marker, for moments you want to look at later. It takes about 3 % of one core and 0.45 GB per hour, and ends by itself when less than 8 GB are free. It only reads.
 
 At the end `session_report.py` turns that into `report.md`: frame rates, how far off the controllers were each time Pimax's tracking jumped, with and without this driver's corrections, and what happened before each marker. You can also run it on a session that is still going. `session_report.py <folder> text <file> <from> <seconds>` writes a part of the session in the format of `record.cmd`, for the tests above. Like the recordings, the logs show how you move, so think before you share them.
+
+## Fitting the filter
+
+```
+python fit_filter.py <session folder>
+```
+
+This makes `PoseFilterWeights.h` from a logged session. It should have a few hours, with everything you usually do. It needs numpy and scipy, about 8 GB of memory and 3 minutes. The comment at the top of the script says how it works. The delays in it are those of a Dream Air SE, measure them first if yours is another headset.
 
 ## The whole driver
 

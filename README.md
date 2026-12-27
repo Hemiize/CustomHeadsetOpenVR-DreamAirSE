@@ -56,25 +56,25 @@ Both controllers, 24 ms ahead, from the 3.7 hour session. The error is the dista
 
 | Hand speed | Error, original | Error, this version | Jitter, original | Jitter, this version |
 |---|---|---|---|---|
-| below 0.05 m/s | 1.37 mm | **1.45 mm** | 1.28 mm | 0.55 mm |
-| 0.05 to 0.3 m/s | 2.65 mm | **2.70 mm** | 2.26 mm | 1.19 mm |
-| 0.3 to 0.8 m/s | 3.71 mm | 3.57 mm | 2.91 mm | 1.77 mm |
-| 0.8 to 1.6 m/s | 5.29 mm | 4.92 mm | 3.89 mm | 2.54 mm |
-| above 1.6 m/s | 10.8 mm | 9.5 mm | 6.16 mm | 6.11 mm |
+| below 0.05 m/s | 1.37 mm | **1.45 mm** | 1.28 mm | 0.56 mm |
+| 0.05 to 0.3 m/s | 2.65 mm | **2.72 mm** | 2.26 mm | 1.20 mm |
+| 0.3 to 0.8 m/s | 3.71 mm | 3.62 mm | 2.91 mm | 1.75 mm |
+| 0.8 to 1.6 m/s | 5.29 mm | 4.99 mm | 3.89 mm | 2.48 mm |
+| above 1.6 m/s | 10.8 mm | 9.5 mm | 6.16 mm | 6.08 mm |
 
 | Turning speed | Error, original | Error, this version | Jitter, original | Jitter, this version |
 |---|---|---|---|---|
 | below 0.3 rad/s | 0.27° | 0.18° | 0.16° | 0.10° |
-| 0.3 to 1 rad/s | 1.3° | 0.5° | 0.48° | 0.32° |
+| 0.3 to 1 rad/s | 1.3° | 0.5° | 0.48° | 0.33° |
 | 1 to 2 rad/s | 3.0° | 0.8° | 0.88° | 0.59° |
 | 2 to 5 rad/s | 6.6° | 1.3° | 1.43° | 0.99° |
-| above 5 rad/s | 14.9° | 2.3° | 2.52° | 1.82° |
+| above 5 rad/s | 14.9° | 2.3° | 2.52° | 1.79° |
 
-The bold values are the only ones that are worse than the original, by less than 0.1 mm. 40 ms ahead none are. Single visible steps matter more than the average jitter: 30 ms ahead, 127,000 of the 1.7 million frames had one of more than 5 mm with the original, now it is 15,000. Of those with more than 1 cm 1,100 are left of 28,000.
+The bold values are the only ones that are worse than the original, by less than 0.1 mm. 40 ms ahead none are. Single visible steps matter more than the average jitter: 30 ms ahead, 127,000 of the 1.7 million frames had one of more than 5 mm with the original, now it is 12,000. Of those with more than 1 cm 700 are left of 28,000.
 
-The filter was fitted to this same session. On two recordings that it has never seen, the error 24 ms ahead is between 0.2 mm above and 4.5 mm below the original for hands up to 1.6 m/s, with 29 to 58 % less jitter. In the longer one there are only 40 frames of quicker movement and those are 2 mm worse, in the other one quicker movement is better.
+The filter was fitted to this same session. On two recordings that it has never seen, the error 24 ms ahead is between 0.3 mm above and 4.2 mm below the original for hands up to 1.6 m/s, with 30 to 57 % less jitter. In the longer one there are only 40 frames of quicker movement and those are 2 mm worse, in the other one quicker movement is better.
 
-Three things it can't do. What a hand does in the next moments can't be known, so some error and jitter always remains. When Pimax itself has the controller in the wrong place, this driver only softens the way back. And the simulated headset swings its hands in perfect curves, where the version before this filter is about half a millimeter better. In the recordings people don't move like that, and in their longest swings the new filter is 28 to 38 % more accurate than the original.
+Three things it can't do. What a hand does in the next moments can't be known, so some error and jitter always remains: a filter trained for nothing but less jitter still keeps about 80 % of what is left here and is up to twice as far off. When Pimax itself has the controller in the wrong place, this driver only softens the way back. And the simulated headset swings its hands in perfect curves, where the version before this filter is about half a millimeter better. In the recordings people don't move like that, and in their longest swings the new filter is 28 to 36 % more accurate than the original.
 
 ### Connection, starting and closing
 

@@ -44,6 +44,7 @@ How far off the original is when turning depends on the angle of the last recent
 
 - **Jitter.** Pimax tracks a controller with its motion sensors and corrects it by camera about twenty times a second. Those corrections are the shaking. They are now spread over a short moment, while movement felt by the sensors goes through without delay. ([`PoseNudgeSmoother.h`](CustomHeadsetOpenVR/src/Helpers/PoseNudgeSmoother.h))
 - **Jumps.** When a lost controller is found again it glides to the right place instead of snapping there. Only when Pimax's coordinates change after a lost connection, it is there at once, instead of flying through the whole room. ([`PoseJumpSmoother.h`](CustomHeadsetOpenVR/src/Helpers/PoseJumpSmoother.h))
+- **Stopping in mid-air.** Pimax often hands out the same controller pose again although the hand is moving, usually for 4 to 20 ms and sometimes for up to 0.1 s. The hand stopped and then caught up with a step. Now it goes on at its last speed for up to 50 ms. In a 3.7 hour session that took away 9 to 13 % of the shaking left at normal hand speed, and 22 to 38 % of the steps over 1 cm. ([`PosePause.h`](CustomHeadsetOpenVR/src/Helpers/PosePause.h))
 - **Flying away.** Now and then Pimax lets a lost controller drift off by meters. One that leaves arm's reach faster than 1 m/s is held for up to 2 seconds until the cameras find it. ([`PoseReachLimit.h`](CustomHeadsetOpenVR/src/Helpers/PoseReachLimit.h))
 - Buttons and sticks are read 200 instead of about 48 times a second, on a thread of their own.
 - Buttons are released when the connection to Pimax drops. Before, whatever was pressed stayed pressed.
@@ -100,7 +101,7 @@ These go into the block of your headset, for example `dreamAirSE`, in `%APPDATA%
 
 | Setting | Default | |
 |---|---|---|
-| `smoothControllerJumps` | `true` | Everything under "Jitter", "Jumps" and "Flying away" above. |
+| `smoothControllerJumps` | `true` | Everything under "Jitter", "Jumps", "Stopping in mid-air" and "Flying away" above. |
 | `controllerSmoothing` | `1` | How much of the jitter is taken out, from 0 to 1. At 0.8 about a quarter of the lost accuracy is back, for roughly two to three times the jitter in slow hands. At 0.5 it is about two thirds, for three to seven times. |
 | `usePimaxVelocity` | `false` | Uses Pimax's velocities and turn rates unchanged, like the original. For comparing. |
 | `hiddenArea.lensAngle` | `0` (off) | Games skip everything further than this many degrees from the lens center. Hides 9 % of the image at 48 and 15 % at 46 with my field of view. With `hiddenArea.testMode` you see only the part that would be hidden. |

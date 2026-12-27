@@ -10,6 +10,7 @@
 #include "../Helpers/PoseJumpSmoother.h"
 #include "../Helpers/PoseNudgeSmoother.h"
 #include "../Helpers/PoseOrigin.h"
+#include "../Helpers/PosePause.h"
 #include "../Helpers/PoseReachLimit.h"
 #include "../Helpers/PoseTurnRate.h"
 #include "../Helpers/PoseVelocity.h"
@@ -325,7 +326,7 @@ public:
 		}
 	}
 
-	void UpdateTrackingState(const pvrPoseStatef& poseState, const pvrPoseStatef& headState, double pvrNow) {
+	void UpdateTrackingState(pvrPoseStatef poseState, const pvrPoseStatef& headState, double pvrNow) {
 		vr::DriverPose_t pose = {};
 		pose.qWorldFromDriverRotation.w = pose.qDriverFromHeadRotation.w = pose.qRotation.w = 1.0;
 		if (deviceIndex != vr::k_unTrackedDeviceIndexInvalid) {
@@ -345,9 +346,11 @@ public:
 				jumpSmoother.Reset();
 				nudgeSmoother.Reset();
 				reachLimit.Reset();
+				posePause.Reset();
 			}
 
 			if (isConnected && hasPose) {
+				CarryOn(poseState);
 				pose.vecPosition[0] = poseState.ThePose.Position.x;
 				pose.vecPosition[1] = poseState.ThePose.Position.y;
 				pose.vecPosition[2] = poseState.ThePose.Position.z;
@@ -406,6 +409,7 @@ public:
 		jumpSmoother.Reset();
 		nudgeSmoother.Reset();
 		reachLimit.Reset();
+		posePause.Reset();
 		pose.result = vr::TrackingResult_Running_OutOfRange;
 		vr::VRServerDriverHost()->TrackedDevicePoseUpdated(deviceIndex, pose, sizeof(pose));
 	}
@@ -416,6 +420,21 @@ public:
 	}
 
 private:
+	// Call before the velocities are updated.
+	void CarryOn(pvrPoseStatef& state) {
+		if (!s_smoothControllerJumps || s_usePimaxVelocity || !poseVelocity.ReportsVelocity()) {
+			posePause.Reset();
+			return;
+		}
+		pvrVector3f& p = state.ThePose.Position;
+		pvrQuatf& q = state.ThePose.Orientation;
+		float position[3] = { p.x, p.y, p.z }, orientation[4] = { q.x, q.y, q.z, q.w };
+		const float velocity[3] = { state.LinearVelocity.x, state.LinearVelocity.y, state.LinearVelocity.z };
+		posePause.Update(state.TimeInSeconds, position, orientation, velocity, turnRate.current);
+		p = { position[0], position[1], position[2] };
+		q = { orientation[0], orientation[1], orientation[2], orientation[3] };
+	}
+
 	// Call after the velocities and the jumps have been updated for the same state.
 	void SmoothNudges(vr::DriverPose_t& pose, const pvrPoseStatef& state, double pvrNow, DirectX::XMVECTOR& position,
 		DirectX::XMVECTOR& rotation) {
@@ -514,6 +533,7 @@ private:
 	PoseJumpSmoother jumpSmoother;
 	PoseNudgeSmoother nudgeSmoother;
 	PoseReachLimit reachLimit;
+	PosePause posePause;
 	bool loggedDelay = false;
 
 	std::atomic<bool> resendInputs = true;

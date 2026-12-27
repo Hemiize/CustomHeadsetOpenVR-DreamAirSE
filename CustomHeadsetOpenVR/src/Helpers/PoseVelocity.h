@@ -3,6 +3,7 @@
 #pragma once
 #include "../Driver/DriverLog.h"
 #include "PoseAcceleration.h"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 
@@ -22,11 +23,12 @@ public:
 		double topSpeed; // the fastest the device moves, for when its velocity isn't known yet
 		double driftTime; // seconds to average the difference between the reported velocity and the movement of the position
 		double driftGain; // how much of that difference lasts
+		bool byReported; // whether to look for corrections with the reported velocity, once it is known to be one
 	};
 	// Allows for about 25 mm at 500 Hz, far more than an arm can do in 2 ms.
-	static constexpr Limits hand = { 0.015, 4, 12, 0.3, 0.8 };
+	static constexpr Limits hand = { 0.015, 4, 12, 0.3, 0.8, true };
 	// Heads are slower, and nothing hides an error here: the whole view would move.
-	static constexpr Limits head = { 0.004, 2, 5, 0.02, 1 };
+	static constexpr Limits head = { 0.004, 2, 5, 0.02, 1, false };
 
 	explicit PoseVelocity(const char* name, const Limits& limits = hand) : name(name), limits(limits) {
 	}
@@ -88,6 +90,14 @@ public:
 					limit = startDistance + limits.speed * dt;
 				} else if (!hasVelocity) {
 					limit = limits.distance + limits.topSpeed * dt;
+				}
+				if (limits.byReported && reportedIsVelocity) {
+					// Also right after a pose that was frozen for a while, where the movement of the position says nothing.
+					for (int i = 0; i < 3; i++) {
+						rate[i] = (last.reported[i] + reported[i]) / 2;
+					}
+					lastStep = 0;
+					limit = limits.distance + limits.speed * (std::min)(dt, longestSurprise);
 				}
 				const double expected[3] = {
 					last.position[0] + rate[0] * dt, last.position[1] + rate[1] * dt, last.position[2] + rate[2] * dt };
@@ -163,6 +173,7 @@ private:
 	static constexpr double maxGap = 0.1;
 	static constexpr double maxHold = 0.02;
 	static constexpr double startDistance = 0.003;
+	static constexpr double longestSurprise = 0.010;
 	static constexpr double lead = 0.010;
 	static constexpr double accelerationWindow = 0.020;
 	static constexpr double maxDrift = 1.5; // m/s, tracking corrections make steps that are not drift

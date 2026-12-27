@@ -83,6 +83,9 @@ static pvrPoseStatef State(int d, double t) {
 	static const bool blind = Env("MOCK_BLIND") > 0; const double lost = fmod(asked, 4.0) - 2.0;
 	if (d && blind && lost >= 0 && lost < 1.4) { const double from = asked - lost, on = (std::min)(lost, 0.5); Pose x = Truth(d, from - 0.002), y = Truth(d, from + 0.002), z = Truth(d, from); const V3 u = { (y.p.x - x.p.x) / 0.004 + (d == 1 ? -0.4 : 0.4), (y.p.y - x.p.y) / 0.004, (y.p.z - x.p.z) / 0.004 };
 		s.ThePose.Position = { (float)(z.p.x + u.x * on), (float)(z.p.y + u.y * on), (float)(z.p.z + u.z * on) }; s.LinearVelocity = lost < 0.5 ? pvrVector3f{ (float)u.x, (float)u.y, (float)u.z } : pvrVector3f{}; }
+	// MOCK_PAUSE=ms: twice a second Pimax repeats the state of the controllers for that long although they move
+	static const double pause = Env("MOCK_PAUSE") / 1000; static pvrPoseStatef held[3]; static bool holds[3];
+	if (d && pause > 0) { if (fmod(asked, 0.53) < pause && holds[d]) { const double time = s.TimeInSeconds; s = held[d]; s.TimeInSeconds = time; } else { held[d] = s; holds[d] = true; } }
 	// MOCK_GLITCH=2: the same, but Pimax admits that the position is a guess
 	if (d && Glitch(asked)) { s.ThePose.Position.x += 0.1f; static bool admits = Env("MOCK_GLITCH") > 1; if (admits) s.StatusFlags = 1; }
 	return s;

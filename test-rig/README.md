@@ -4,7 +4,7 @@ Everything here needs Windows and Visual Studio 2022 or its Build Tools with C++
 
 ## Filters on their own
 
-`smoother_test.cmd`, `turn_test.cmd`, `offset_test.cmd`, `nudge_test.cmd`, `reach_test.cmd`, `origin_test.cmd` and `mask_test.cmd` compile the driver's headers into a small program and check them on made-up movement. SteamVR isn't needed.
+`smoother_test.cmd`, `turn_test.cmd`, `offset_test.cmd`, `nudge_test.cmd`, `reach_test.cmd`, `pause_test.cmd`, `origin_test.cmd` and `mask_test.cmd` compile the driver's headers into a small program and check them on made-up movement. SteamVR isn't needed.
 
 Some also replay recordings of a real headset and skip that part if the file is missing. The recordings show how a person moves, so they are not in the repository. To make your own, start Pimax's software, put the headset on and run:
 
@@ -43,6 +43,7 @@ This starts SteamVR's server with a copy of the driver, in which the name of Pim
 | `MOCK_AGE=11` | Velocities are this many ms older than the pose. |
 | `MOCK_GLITCH=1`, `2` | Controller tracking glitches and snaps back. |
 | `MOCK_LOST=1`, `MOCK_RUNAWAY=1` | A controller loses tracking, or flies away. |
+| `MOCK_PAUSE=ms` | Pimax repeats the state of the moving controllers for that long, twice a second. |
 | `MOCK_FAR=1` | The controllers are 11 m away in other coordinates for 2 of every 8 s. |
 | `MOCK_BLIND=1` | The cameras lose the controllers and the sensors let them drift for half a second. |
 | `MOCK_OFF=1` | A controller is switched off and on. |
